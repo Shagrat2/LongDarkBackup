@@ -3,12 +3,11 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	lzf "github.com/zhuyie/golzf"
@@ -55,8 +54,19 @@ func load(id string, withImage bool) (data cacheItem, img []byte, err error) {
 	fInfoFile := filepath.Join(fDir, "info.json")
 	fJpegFile := filepath.Join(fDir, "info.jpeg")
 
-	_, sErr := os.Stat(fInfoFile)
-	if !errors.Is(sErr, os.ErrNotExist) {
+	// The cache is only valid while it is newer than the save it describes.
+	// Without this an edited save keeps showing its pre-edit metadata.
+	cacheValid := false
+	if fi, statErr := os.Stat(fInfoFile); statErr == nil {
+		cacheValid = true
+		if sb := findSandboxFile(fDir); sb != "" {
+			if sf, sbErr := os.Stat(sb); sbErr == nil && sf.ModTime().After(fi.ModTime()) {
+				cacheValid = false
+			}
+		}
+	}
+
+	if cacheValid {
 		var fInfoFileData []byte
 		fInfoFileData, err = os.ReadFile(fInfoFile)
 		if err != nil {
@@ -76,22 +86,7 @@ func load(id string, withImage bool) (data cacheItem, img []byte, err error) {
 		return
 	}
 
-	err = filepath.WalkDir(fDir, func(path string, d os.DirEntry, err error) error {
-		if d == nil || d.IsDir() {
-			return nil
-		}
-
-		// Skip file
-		if !strings.HasPrefix(d.Name(), "sandbox") {
-			return nil
-		}
-
-		fFileName = path
-		return filepath.SkipAll
-	})
-	if err != nil {
-		return
-	}
+	fFileName = findSandboxFile(fDir)
 	if fFileName == "" {
 		err = fmt.Errorf("file not found")
 		return
@@ -104,16 +99,15 @@ func load(id string, withImage bool) (data cacheItem, img []byte, err error) {
 		return
 	}
 
-	decompressed := make([]byte, len(raw)*10)
-	var s int
-	s, err = lzf.Decompress(raw, decompressed)
+	var decompressed []byte
+	decompressed, err = lzfDecompress(raw)
 	if err != nil {
 		return
 	}
 
 	// Save to json
 	var jData map[string]interface{}
-	err = json.Unmarshal(decompressed[:s], &jData)
+	err = json.Unmarshal(decompressed, &jData)
 	if err != nil {
 		return
 	}
@@ -146,14 +140,14 @@ func load(id string, withImage bool) (data cacheItem, img []byte, err error) {
 			}
 
 			// Decompres obj
-			dInfo := make([]byte, len(bInfo)*10)
-			s, err = lzf.Decompress(bInfo, dInfo)
+			var dInfo []byte
+			dInfo, err = lzfDecompress(bInfo)
 			if err != nil {
 				return
 			}
 
 			var iOnfo map[string]interface{}
-			err = json.Unmarshal(dInfo[:s], &iOnfo)
+			err = json.Unmarshal(dInfo, &iOnfo)
 			if err != nil {
 				return
 			}
@@ -196,15 +190,15 @@ func load(id string, withImage bool) (data cacheItem, img []byte, err error) {
 			}
 
 			// Decompres obj
-			dImg := make([]byte, len(bImg)*10)
-			s, err = lzf.Decompress(bImg, dImg)
+			var dImg []byte
+			dImg, err = lzfDecompress(bImg)
 			if err != nil {
 				return
 			}
 
 			// Unmarshal
 			jImg := make(map[string]interface{})
-			err = json.Unmarshal(dImg[:s], &jImg)
+			err = json.Unmarshal(dImg, &jImg)
 			if err != nil {
 				return
 			}
@@ -233,19 +227,38 @@ func load(id string, withImage bool) (data cacheItem, img []byte, err error) {
 	return
 }
 
+// lzfDecompress decompresses LZF data. LZF can expand up to ~30:1, so the
+// output buffer starts small and grows until the data fits.
+func lzfDecompress(in []byte) ([]byte, error) {
+	size := len(in) * 4
+	if size < 4096 {
+		size = 4096
+	}
+	for {
+		buf := make([]byte, size)
+		n, err := lzf.Decompress(in, buf)
+		if err == nil {
+			return buf[:n], nil
+		}
+		if err != lzf.ErrInsufficientBuffer || size > 1<<30 {
+			return nil, err
+		}
+		size *= 2
+	}
+}
+
 // decodeDictEntry decodes a base64+LZF entry from m_Dict into JSON map.
 func decodeDictEntry(encoded string) (map[string]interface{}, error) {
 	b, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return nil, err
 	}
-	buf := make([]byte, len(b)*10)
-	n, err := lzf.Decompress(b, buf)
+	buf, err := lzfDecompress(b)
 	if err != nil {
 		return nil, err
 	}
 	var m map[string]interface{}
-	err = json.Unmarshal(buf[:n], &m)
+	err = json.Unmarshal([]byte(lenientReplacer.Replace(string(buf))), &m)
 	return m, err
 }
 
@@ -256,7 +269,7 @@ func deserialize(m map[string]interface{}, key string) map[string]interface{} {
 		return nil
 	}
 	var out map[string]interface{}
-	if json.Unmarshal([]byte(s), &out) != nil {
+	if json.Unmarshal([]byte(lenientReplacer.Replace(s)), &out) != nil {
 		return nil
 	}
 	return out
@@ -277,20 +290,217 @@ type GlobalData struct {
 	Fatigue     string
 	Freezing    string
 	Afflictions []string
+	// AfflictionDetails carries timers for the active afflictions.
+	AfflictionDetails []AfflictionInfo
+
+	// Raw values used by the save editor.
+	Condition        float64
+	CaloriesValue    float64
+	ThirstValue      float64
+	FatigueValue     float64
+	FreezingValue    float64
+	HasCalories      bool
+	ActiveAffliction map[string]bool
+
+	// Inventory holds the parsed gear list for the save editor.
+	Inventory *Inventory
+
+	// Time: in-game day number and hour of that day (0..24).
+	DayNumber int
+	HourOfDay float64
+}
+
+// AfflictionInfo is one active affliction with its timer, when the save has one.
+type AfflictionInfo struct {
+	Name     string
+	TimeLeft string // remaining time, e.g. "12.4 h"
+	Elapsed  string // time already spent, used when there is no total
+	RestLeft string // rest already spent, e.g. "8 h"
+	RestNeed string // rest needed in total, e.g. "120 h"
+}
+
+// buildAfflictionDetails collects timers for every active affliction.
+func buildAfflictionDetails(global map[string]interface{}, active map[string]bool) []AfflictionInfo {
+	var out []AfflictionInfo
+
+	add := func(name string, timeLeft, timeAll, restLeft, restNeed float64) {
+		info := AfflictionInfo{Name: name}
+		if timeLeft > 0 && timeAll > 0 {
+			info.TimeLeft = fmtHours(timeLeft)
+		} else if timeLeft > 0 {
+			// No total duration: the value is time spent so far.
+			info.Elapsed = fmtHours(timeLeft)
+		}
+		if restLeft > 0 {
+			info.RestLeft = fmtHours(restLeft)
+		}
+		if restNeed > 0 {
+			info.RestNeed = fmtHours(restNeed)
+		}
+		out = append(out, info)
+	}
+
+	num := func(m map[string]interface{}, k string) float64 {
+		v, _ := m[k].(float64)
+		return v
+	}
+
+	// Vector afflictions: parallel lists for locations, elapsed and duration.
+	vector := func(key, name string, isActive bool) {
+		m := deserialize(global, key)
+		if !isActive || m == nil {
+			return
+		}
+		elapsed := firstNum(m, "m_ElapsedHoursList")
+		duration := firstNum(m, "m_DurationHoursList")
+		rest := firstNum(m, "m_ElapsedRestList")
+		restNeed := firstNum(m, "m_NumHoursRestForCureList")
+		left := duration - elapsed
+		if left < 0 {
+			left = 0
+		}
+		add(name, left, duration, rest, restNeed)
+	}
+
+	vector("m_BloodLossSerialized", T(MsgBloodLoss), active["blood_loss"])
+	vector("m_BrokenRibSerialized", T(MsgBrokenRibs), active["broken_ribs"])
+	vector("m_InfectionRiskSerialized", T(MsgInfectionRisk), active["infection_risk"])
+	vector("m_InfectionSerialized", T(MsgInfection), active["infection"])
+	vector("m_SprainedAnkleSerialized", T(MsgSprainedAnkle), active["sprained_ankle"])
+	vector("m_SprainedWristSerialized", T(MsgSprainedWrist), active["sprained_wrist"])
+
+	// Simple elapsed/duration pairs.
+	simple := func(key, name, activeKey string) {
+		if !active[activeKey] {
+			return
+		}
+		m := deserialize(global, key)
+		if m == nil {
+			return
+		}
+		elapsed := num(m, "m_ElapsedHours")
+		duration := num(m, "m_DurationHours")
+		left := duration - elapsed
+		if left < 0 {
+			left = 0
+		}
+		if left == 0 && duration == 0 {
+			left = elapsed
+		}
+		add(name, left, duration, num(m, "m_ElapsedRest"), 0)
+	}
+	simple("m_BurnsSerialized", T(MsgBurns), "burns")
+	simple("m_BurnsElectricSerialized", T(MsgElectricBurns), "electric_burns")
+	simple("m_FoodPoisoningSerialized", T(MsgFoodPoisoning), "food_poisoning")
+	simple("m_DysenterySerialized", T(MsgDysentery), "dysentery")
+
+	// Hypothermia counts elapsed hours only.
+	if active["hypothermia"] {
+		if m := deserialize(global, "m_HypothermiaSerialized"); m != nil {
+			add(T(MsgHypothermia), num(m, "m_ElapsedHours"), 0, 0, 0)
+		}
+	}
+
+	// Suffocating counts down its own timer.
+	if active["suffocating"] {
+		if m := deserialize(global, "m_SuffocatingSerialized"); m != nil {
+			add(T(MsgSuffocating), num(m, "m_TimeRemaining"), 0, 0, 0)
+		}
+	}
+
+	// Afflictions without a timer still get an entry so the list stays full.
+	for _, key := range []string{"frostbite", "sprain_pain", "intestinal_parasites", "scurvy", "headache", "insomnia", "severe_laceration"} {
+		if active[key] {
+			add(afflictionLabel(key), 0, 0, 0, 0)
+		}
+	}
+
+	return out
+}
+
+// afflictionLabel returns the localized name for an affliction key.
+func afflictionLabel(key string) string {
+	for _, d := range afflictionDefs {
+		if d.Key == key {
+			return T(d.Msg)
+		}
+	}
+	return key
+}
+
+// firstNum returns the first element of a numeric array value.
+func firstNum(m map[string]interface{}, key string) float64 {
+	arr, _ := m[key].([]interface{})
+	if len(arr) == 0 {
+		return 0
+	}
+	v, _ := arr[0].(float64)
+	return v
+}
+
+// fmtHours formats an amount of game hours for display.
+func fmtHours(h float64) string {
+	switch {
+	case h <= 0:
+		return ""
+	case h < 1:
+		return fmt.Sprintf("%d %s", int(h*60+0.5), T(MsgUnitMin))
+	default:
+		return fmt.Sprintf("%.1f %s", h, T(MsgUnitHour))
+	}
+}
+
+// initFromGlobal fills raw editor values from the decoded global dict.
+func (gd *GlobalData) initFromGlobal(global map[string]interface{}) {
+	if m := deserialize(global, "m_Condition_Serialized"); m != nil {
+		if v, ok := m["m_CurrentHPProxy"].(float64); ok {
+			gd.Condition = v
+		}
+	}
+	if m := deserialize(global, "m_Hunger_Serialized"); m != nil {
+		if v, ok := m["m_CurrentReserveCaloriesProxy"].(float64); ok {
+			gd.CaloriesValue = v
+			gd.HasCalories = true
+		}
+	}
+	if m := deserialize(global, "m_Thirst_Serialized"); m != nil {
+		if v, ok := m["m_CurrentThirstProxy"].(float64); ok {
+			gd.ThirstValue = v
+		}
+	}
+	if m := deserialize(global, "m_Fatigue_Serialized"); m != nil {
+		if v, ok := m["m_CurrentFatigueProxy"].(float64); ok {
+			gd.FatigueValue = v
+		}
+	}
+	if m := deserialize(global, "m_Freezing_Serialized"); m != nil {
+		if v, ok := m["m_CurrentFreezingProxy"].(float64); ok {
+			gd.FreezingValue = v
+		}
+	}
+	gd.ActiveAffliction = map[string]bool{}
+	for _, d := range afflictionDefs {
+		gd.ActiveAffliction[d.Key] = afflictionActive(global, d.Key)
+	}
+	if tod := deserialize(global, "m_TimeOfDay_Serialized"); tod != nil {
+		if d, ok := tod["m_UniStormDayNumberProxy"].(float64); ok {
+			gd.DayNumber = int(d)
+		}
+		if tp, ok := tod["m_TimeProxy"].(float64); ok {
+			gd.HourOfDay = math.Round(tp*24*100) / 100
+		}
+	}
+	if invRaw, ok := global["m_Inventory_Serialized"].(string); ok {
+		if inv, err := parseInventory(invRaw); err == nil {
+			gd.Inventory = inv
+		}
+	}
 }
 
 func loadGlobalData(id string) (gd GlobalData) {
 	fDir := filepath.Join(GetBackupFolder(), id)
 
-	// Find sandbox file
-	var sandboxFile string
-	filepath.WalkDir(fDir, func(path string, d os.DirEntry, err error) error {
-		if d != nil && !d.IsDir() && strings.HasPrefix(d.Name(), "sandbox") {
-			sandboxFile = path
-			return filepath.SkipAll
-		}
-		return nil
-	})
+	sandboxFile := findSandboxFile(fDir)
 	if sandboxFile == "" {
 		return
 	}
@@ -299,14 +509,13 @@ func loadGlobalData(id string) (gd GlobalData) {
 	if err != nil {
 		return
 	}
-	buf := make([]byte, len(raw)*10)
-	n, err := lzf.Decompress(raw, buf)
+	buf, err := lzfDecompress(raw)
 	if err != nil {
 		return
 	}
 
 	var top map[string]interface{}
-	if json.Unmarshal(buf[:n], &top) != nil {
+	if json.Unmarshal(buf, &top) != nil {
 		return
 	}
 	mDict, _ := top["m_Dict"].(map[string]interface{})
@@ -322,6 +531,10 @@ func loadGlobalData(id string) (gd GlobalData) {
 	if err != nil {
 		return
 	}
+
+	// Raw values for the save editor
+	gd.initFromGlobal(global)
+	gd.AfflictionDetails = buildAfflictionDetails(global, gd.ActiveAffliction)
 
 	// ── Basic stats ──
 	if m := deserialize(global, "m_Hunger_Serialized"); m != nil {
@@ -423,7 +636,9 @@ func loadGlobalData(id string) (gd GlobalData) {
 
 	// Hypothermia
 	if m := deserialize(global, "m_HypothermiaSerialized"); m != nil {
-		gd.Afflictions = append(gd.Afflictions, T(MsgHypothermia))
+		if v, _ := m["m_ElapsedHours"].(float64); v > 0 {
+			gd.Afflictions = append(gd.Afflictions, T(MsgHypothermia))
+		}
 	}
 
 	// Intestinal parasites
@@ -460,7 +675,10 @@ func loadGlobalData(id string) (gd GlobalData) {
 
 	// Severe laceration
 	if m, _ := global["m_SevereLacerationSerialized"].(map[string]interface{}); len(m) > 0 {
-		gd.Afflictions = append(gd.Afflictions, T(MsgSevereLac))
+		active, _ := m["m_IsActive"].(bool)
+		if active {
+			gd.Afflictions = append(gd.Afflictions, T(MsgSevereLac))
+		}
 	}
 
 	// Suffocating
@@ -485,6 +703,7 @@ func loadGlobalData(id string) (gd GlobalData) {
 				name, _ := a.(string)
 				if tr := miseryAfflictionName(name); tr != "" {
 					gd.Afflictions = append(gd.Afflictions, tr)
+					gd.AfflictionDetails = append(gd.AfflictionDetails, AfflictionInfo{Name: tr})
 				}
 			}
 		}
