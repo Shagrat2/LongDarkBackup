@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"sort"
@@ -138,6 +139,10 @@ func (h *ListPage) Render() app.UI {
 		if d == nil || !d.IsDir() {
 			return nil
 		}
+		// Internal helper folders (edited-save snapshots) are not backups.
+		if path != fBackupFolder && strings.HasPrefix(d.Name(), "_") {
+			return filepath.SkipDir
+		}
 		if !FileExists(path, "sandbox") || !FileExists(path, "profile") {
 			return nil
 		}
@@ -242,8 +247,10 @@ func (h *ListPage) Render() app.UI {
 		// Date groups with card grids (collapsed by default)
 		for _, dg := range sg.Days {
 			cards := make([]app.UI, 0, len(dg.Items))
+			dayIDs := make([]string, 0, len(dg.Items))
 			for _, itm := range dg.Items {
 				cards = append(cards, renderCard(itm))
+				dayIDs = append(dayIDs, itm.Path)
 			}
 
 			sectionContent = append(sectionContent,
@@ -251,6 +258,9 @@ func (h *ListPage) Render() app.UI {
 					app.Summary().Class("date-separator").Body(
 						app.Span().Class("date-text").Text(dg.DateLabel),
 						app.Span().Class("date-count").Text(pluralBackups(len(dg.Items))),
+					),
+					app.Div().Class("section-actions").Body(
+						deleteForm(dayIDs, "\u00d7", "section-del", T(MsgDeleteDay)),
 					),
 					app.Div().Class("card-grid").Body(cards...),
 				),
@@ -264,6 +274,11 @@ func (h *ListPage) Render() app.UI {
 			subtitle += " · " + latest.Info.Region
 		}
 
+		saveIDs := make([]string, 0, len(sg.Items))
+		for _, itm := range sg.Items {
+			saveIDs = append(saveIDs, itm.Path)
+		}
+
 		details := app.Details().Class("save-section").Body(
 			app.Summary().Class("save-header").Body(
 				app.Div().Body(
@@ -271,6 +286,9 @@ func (h *ListPage) Render() app.UI {
 					app.Span().Class("save-subtitle").Text(subtitle),
 				),
 				app.Span().Class("save-meta").Text(pluralBackups(len(sg.Items))),
+			),
+			app.Div().Class("section-actions").Body(
+				deleteForm(saveIDs, "\u00d7", "section-del", T(MsgDeleteSave)),
 			),
 			app.Div().Class("save-body").Body(sectionContent...),
 		)
@@ -292,20 +310,55 @@ func (h *ListPage) Render() app.UI {
 	return app.Div().Class("container").Attr("data-lang", string(GetLang())).Body(content...)
 }
 
+// deleteForm renders a POST form that deletes the given backup folders after a
+// confirmation prompt. Raw HTML is used because the list page is rendered
+// without WASM, so go-app event handlers are not available.
+func deleteForm(ids []string, label, class, title string) app.UI {
+	return app.Raw(deleteFormHTML(ids, label, class, title))
+}
+
+func deleteFormHTML(ids []string, label, class, title string) string {
+	var b strings.Builder
+	b.WriteString(`<form method="post" action="/delete/" class="del-form" onsubmit="return confirm('`)
+	b.WriteString(T(MsgDeleteConfirm))
+	b.WriteString(`')">`)
+	b.WriteString(`<button type="submit" class="`)
+	b.WriteString(html.EscapeString(class))
+	b.WriteString(`"`)
+	if title != "" {
+		b.WriteString(` title="`)
+		b.WriteString(html.EscapeString(title))
+		b.WriteString(`"`)
+	}
+	b.WriteString(`>`)
+	b.WriteString(html.EscapeString(label))
+	b.WriteString(`</button>`)
+	for _, id := range ids {
+		b.WriteString(`<input type="hidden" name="id" value="`)
+		b.WriteString(html.EscapeString(id))
+		b.WriteString(`">`)
+	}
+	b.WriteString(`</form>`)
+	return b.String()
+}
+
 func renderCard(itm *TItem) app.UI {
-	return app.A().Class("card").Href("/save/"+itm.Path).Body(
-		app.Img().Class("card-img").Src("/img/"+itm.Path).Alt("Screenshot").Attr("loading", "lazy"),
-		app.Div().Class("card-body").Body(
-			app.Div().Class("card-time").Text(backupTime(itm.Path)),
-			app.Div().Class("card-region").Text(itm.Info.Region),
-			app.Div().Class("card-survived").Text(itm.Info.HoursSurvived),
-			app.Div().Class("card-condition").Body(
-				app.Div().Class("condition-bar "+condClass(itm.Info.Condition)).Body(
-					app.Div().Class("condition-fill").
-						Style("width", condWidth(itm.Info.Condition)),
+	return app.Div().Class("card-wrap").Body(
+		app.A().Class("card").Href("/save/"+itm.Path).Body(
+			app.Img().Class("card-img").Src("/img/"+itm.Path).Alt("Screenshot").Attr("loading", "lazy"),
+			app.Div().Class("card-body").Body(
+				app.Div().Class("card-time").Text(backupTime(itm.Path)),
+				app.Div().Class("card-region").Text(itm.Info.Region),
+				app.Div().Class("card-survived").Text(itm.Info.HoursSurvived),
+				app.Div().Class("card-condition").Body(
+					app.Div().Class("condition-bar "+condClass(itm.Info.Condition)).Body(
+						app.Div().Class("condition-fill").
+							Style("width", condWidth(itm.Info.Condition)),
+					),
+					app.Span().Class("card-condition-text").Text(itm.Info.Condition+"%"),
 				),
-				app.Span().Class("card-condition-text").Text(itm.Info.Condition+"%"),
 			),
 		),
+		deleteForm([]string{itm.Path}, "\u00d7", "card-del", T(MsgDelete)),
 	)
 }

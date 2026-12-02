@@ -25,6 +25,8 @@ const (
 	kindMatches
 	// kindLiquid carries m_LiquidItemSerialized.
 	kindLiquid
+	// kindWeapon is a rifle or bow carrying m_WeaponItemSerialized.m_Clip.
+	kindWeapon
 )
 
 // itemDef describes one prefab that can be added to the inventory.
@@ -34,6 +36,7 @@ type itemDef struct {
 	Icon     string // preview key from itemIconData, empty when there is none
 	Kind     itemKind
 	Cal      float64 // calories for kindFood
+	WeightKG float64 // weight of one piece, 0 when the game derives it
 }
 
 // Label is the readable name shown in the editor.
@@ -73,6 +76,17 @@ var stackWords = []string{"arrow", "ammo", "coal", "stick", "stone", "cloth", "l
 	"feather", "wood", "tinder", "bark", "newsprint", "paper", "scrap", "matches",
 	"tablet", "gunpowder", "bullet", "casing", "charcoal", "sapling", "line", "hook"}
 
+// weaponPrefabs are gear items whose serialized gear requires
+// m_WeaponItemSerialized (the ammo clip). Ammo and casings are stacks, not
+// weapons, and cleaning kits/scabbards are plain misc items.
+var weaponPrefabs = map[string]bool{
+	"GEAR_Rifle":            true,
+	"GEAR_Rifle_Barbs":      true,
+	"GEAR_Rifle_Vaughns":    true,
+	"GEAR_Bow":              true,
+	"GEAR_Bow_Manufactured": true,
+}
+
 // kindByCategory resolves the storage kind for a catalog entry.
 func kindByCategory(prefab, category string) itemKind {
 	switch category {
@@ -93,6 +107,9 @@ func kindByCategory(prefab, category string) itemKind {
 	if containsAny(s, stackWords) {
 		return kindStack
 	}
+	if weaponPrefabs[prefab] {
+		return kindWeapon
+	}
 	return kindMisc
 }
 
@@ -101,10 +118,7 @@ func buildCatalog() []itemDef {
 	out := make([]itemDef, 0, len(catalogEntries))
 	for _, e := range catalogEntries {
 		d := itemDef{Prefab: e.Prefab, Category: e.Category, Icon: e.Icon, Kind: kindByCategory(e.Prefab, e.Category)}
-		if cal, ok := foodCalories[e.Prefab]; ok {
-			d.Kind = kindFood
-			d.Cal = cal
-		}
+		applyFoodShape(&d)
 		out = append(out, d)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -164,28 +178,96 @@ var foodCalories = map[string]float64{
 	"GEAR_ReishiTea":          125,
 	"GEAR_RoseHipTea":         100,
 	"GEAR_BirchbarkTea":       100,
-	"GEAR_CookedMeatDeer":     960,
-	"GEAR_CookedMeatRabbit":   562,
-	"GEAR_CuredMeat":          900,
-	"GEAR_Carrot":             175,
-	"GEAR_Potato":             175,
-	"GEAR_AcornCooked":        80,
-	"GEAR_BurdockPrepared":    275,
-	"GEAR_CattailStalk":       150,
-	"GEAR_OatsTin":            600,
+	// Meat: one game piece's calories. Its weight is in meatWeights.
+	"GEAR_CookedMeatDeer":   1000, // 0.25 kg
+	"GEAR_CookedMeatRabbit": 450,  // 1 kg
+	"GEAR_CuredMeat":        900,  // 0.25 kg
+	"GEAR_Carrot":           175,
+	"GEAR_Potato":           175,
+	"GEAR_AcornCooked":      80,
+	"GEAR_BurdockPrepared":  275,
+	"GEAR_CattailStalk":     150,
+	"GEAR_OatsTin":          600,
 }
 
-// foodMass holds the cooked weight of meat and fish in kg, and the calories
-// per kg, measured from real saves (1 kg of deer meat = 960 kcal).
-type foodMass struct {
-	KG  float64 // weight of one unit
-	Cal float64 // calories per kg
-}
-
+// foodMasses holds the calories per kg of meat.
 var foodMasses = map[string]foodMass{
-	"GEAR_CookedMeatDeer":   {1.0, 960},
-	"GEAR_CookedMeatRabbit": {1.0, 562.5},
-	"GEAR_CuredMeat":        {0.25, 3600},
+	"GEAR_CookedMeatDeer":   {Cal: 4000}, // 0.25 kg pieces of 1000 kcal
+	"GEAR_CookedMeatRabbit": {Cal: 450},  // 1 kg pieces
+	"GEAR_CuredMeat":        {Cal: 3600}, // 0.25 kg pieces of 900 kcal
+}
+
+// foodMass is the calories per kg of meat. Cooking lowers the calories per
+// kg, curing raises them.
+type foodMass struct {
+	Cal float64
+}
+
+// foodWeights holds the weight of one piece of packaged food in kg.
+var foodWeights = map[string]float64{
+	"GEAR_BeefJerky":          0.1,
+	"GEAR_CandyBar":           0.1,
+	"GEAR_GranolaBar":         0.1,
+	"GEAR_EnergyBar":          0.1,
+	"GEAR_KetchupChips":       0.1,
+	"GEAR_PinnacleCanPeaches": 0.5,
+	"GEAR_MapleSyrup":         0.5,
+}
+
+// meatWeights is the weight of one piece of meat. Together with the calories
+// per kg in foodMasses it gives the calorie value of a single piece.
+var meatWeights = map[string]float64{
+	"GEAR_CookedMeatDeer":   0.25,
+	"GEAR_CookedMeatRabbit": 1,
+	"GEAR_CuredMeat":        0.25,
+}
+
+// foodSpec describes how an added food item is measured. Pieces are what the
+// player counts; calories is what one piece carries.
+type foodSpec struct {
+	PieceKG float64 // weight of one piece the player adds
+	Cal     float64 // calories in one piece
+}
+
+// foodSpecs returns the editor's view of a food item, derived from the tables
+// above: meat and jerky count in pieces sized to one game portion, packaged
+// food in single items. A zero PieceKG means the game derives the weight.
+func foodSpecs(prefab string) (foodSpec, bool) {
+	d, ok := catalogByPrefab[prefab]
+	if !ok || d.Kind != kindFood {
+		return foodSpec{}, false
+	}
+	if fm, ok := foodMasses[prefab]; ok {
+		return foodSpec{PieceKG: d.WeightKG, Cal: d.WeightKG * fm.Cal}, true
+	}
+	return foodSpec{PieceKG: d.WeightKG, Cal: d.Cal}, true
+}
+
+// applyFoodShape sets the weight of one piece for a catalog entry and marks
+// any prefab that has a calorie value as food.
+func applyFoodShape(d *itemDef) {
+	if cal, ok := foodCalories[d.Prefab]; ok {
+		d.Kind = kindFood
+		d.Cal = cal
+	}
+	if d.Kind != kindFood {
+		return
+	}
+	if w, ok := foodWeights[d.Prefab]; ok {
+		d.WeightKG = w
+	}
+	if w, ok := meatWeights[d.Prefab]; ok {
+		d.WeightKG = w
+	}
+}
+
+// pieceCalories returns the calories of one added piece: the meat weight times
+// its calories per kg, or the packaged food's own calorie value.
+func pieceCalories(prefab string) float64 {
+	if sp, ok := foodSpecs(prefab); ok {
+		return sp.Cal
+	}
+	return 0
 }
 
 // storedWeight converts a weight in kg to the game's nanogram scale.

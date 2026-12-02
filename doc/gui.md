@@ -43,6 +43,9 @@
 | `/` | `app/appList.go` | Главная — список бэкапов (go-app SSR) |
 | `/save/{id}` | `app/appDetail.go` | Детальная страница бэкапа (HTML template) |
 | `/restore/{id}` | `app/restore.go` | POST → JSON `{"ok":true}`, GET → redirect |
+| `/edit/{id}` | `app/edit.go` | POST (JSON) → правка сохранения/инвентаря |
+| `/delete/` | `app/delete.go` | POST → удаление бэкапов (одно/группа), redirect `/` |
+| `/api/backups/version` | `app/version.go` | GET → JSON `{"version":N}` для авто-обновления |
 | `/img/{id}` | `app/appDetail.go` | JPEG-скриншот бэкапа |
 | `/web/style.css` | `app/statFIle.go` | Стили (embed) |
 | `/web/favicon.png` | `app/statFIle.go` | Иконка (embed) |
@@ -166,6 +169,11 @@ HTML: `<a class="card" href="/save/{id}">`
 | Дни выживания | `.card-survived` | "N days HH:MM:SS" |
 | Состояние | `.card-condition` | Condition bar + процент |
 
+#### Удаление и автообновление
+
+- На каждой карточке — «×» (`.card-del`) для удаления записи; в заголовке дня — «×» (`.section-del`) для удаления дня; в заголовке сохранения — «×» для удаления всего сохранения. Все — с `confirm`.
+- Страница опрашивает `/api/backups/version` раз в 5 секунд и перезагружается при изменении версии данных.
+
 #### Condition Bar
 
 CSS-классы: `.condition-bar`, `.condition-fill`
@@ -274,6 +282,36 @@ type DetailData struct {
 
 ---
 
+## Редактор сохранения
+
+Открывается с детальной страницы. Модальное окно (`#edit-modal`) с вкладками (`showTab`): «Параметры», «Время», «Инвентарь».
+
+### Вкладка «Параметры»
+
+- `condition` — максимум зависит от сейва (`ConditionMax`: ниже 100 при обморожении/ожогах/паразитах);
+- «Голод» (калории) — максимум 1500 при активном Sour Stomach, иначе 2500;
+- жажда, усталость, замерзание — 0–100;
+- аффекты — чекбоксы.
+
+### Вкладка «Время»
+
+- день (`day`) и час (`hour`, 0–24).
+
+### Вкладка «Инвентарь»
+
+- активные предметы с иконками; галочки → «Удалить выбранные»;
+- каталог: выбор предмета, поле «Количество» (штуки/литры/кг) или «Копий» для предметов «по одному» (кофе, еда поштучно);
+- бейдж «горячий/остыл» (`.inv-hot`/`.inv-cooled`) у еды и напитков;
+- починка объёма контейнеров (`data-vol-index`).
+
+### Сохранение
+
+- `POST /edit/{id}` JSON (`doEdit`), затем `location.reload()`;
+- перед правкой создаются снапшоты в скрытой `<backup>/_internal/`;
+- игра должна быть закрыта, иначе перезапишет изменения.
+
+---
+
 ## Вспомогательные функции (Go)
 
 Файл: `app/appList.go`
@@ -306,6 +344,9 @@ type DetailData struct {
 | Date Section | `.date-section`, `.date-separator`, `.date-text`, `.date-count` |
 | Card Grid | `.card-grid` |
 | Card | `.card`, `.card-img`, `.card-body`, `.card-time`, `.card-region`, `.card-survived`, `.card-condition`, `.card-condition-text` |
+| Editor | `.edit-tabs`, `.edit-tab`, `.edit-pane`, `.edit-row`, `.edit-grid`, `.edit-slider`, `.modal-input`, `.modal-range`, `.edit-hint`, `.edit-section` |
+| Inventory | `.inv-active`, `.inv-cell`, `.inv-cap`, `.inv-badge`, `.inv-vol`, `.inv-fresh`, `.inv-hot`, `.inv-cooled`, `.inv-grid`, `.inv-addbar`, `.inv-units`, `.inv-queue` |
+| Delete | `.card-wrap`, `.card-del`, `.section-actions`, `.section-del`, `.del-form` |
 | Detail Page | `.detail-page`, `.back-link`, `.detail-content`, `.detail-img`, `.detail-info`, `.detail-title`, `.detail-mode`, `.detail-stats`, `.detail-stat`, `.detail-stat-label`, `.detail-stat-value`, `.detail-meta` |
 | Modal | `.modal-overlay`, `.modal-box`, `.modal-warning`, `.modal-buttons` |
 | Utilities | `.text-error` |

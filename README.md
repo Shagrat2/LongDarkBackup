@@ -6,9 +6,13 @@ Automatic backup service for **The Long Dark** saves. Runs as a background proce
 
 ## Features
 
-- Automatic backup on save file changes (only changed files are backed up)
+- Automatic backup on save file changes (only content-changed files are backed up) plus a forced backup at startup
 - Web interface at `http://localhost:45192` with dark theme in The Long Dark style
 - Detailed save info: region, survival time, condition, afflictions, screenshot
+- Save editor: condition, hunger, thirst, fatigue, freezing, afflictions, day/time and inventory
+- Inventory management: add (including multiple copies), remove, weight/volume, hot/cold marker on food
+- Delete backups with confirmation: single, per day, or whole save
+- Main page auto-refreshes when new backups appear
 - One-click restore from any backup
 - Multilingual interface (English / Russian)
 - Cross-platform: Windows, Linux, macOS
@@ -72,11 +76,11 @@ The config file takes priority over environment variables. Environment variables
 
 ## How It Works
 
-1. Every 5 seconds the program scans the game save directory for changes
+1. At startup the program compares saves with `state.json` (hashes) and backs up only content changes; after that it scans every 5 seconds
 2. If changes are detected, it waits for writes to finish (up to 30 seconds)
-3. Only the changed files are copied to a timestamped backup folder
+3. Only the changed files are copied to a timestamped backup folder; rewriting identical content creates no duplicate
 4. Save metadata is extracted from LZF-compressed sandbox files (stats, screenshot, afflictions)
-5. The web interface shows all backups with screenshots, game stats, and condition bars
+5. The web interface shows all backups; a save can be edited (pre-edit snapshots go to `_internal/`), backups can be deleted and restored
 
 ## Dependencies
 

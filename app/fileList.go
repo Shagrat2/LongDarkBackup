@@ -9,6 +9,7 @@ import (
 type TFileInfo struct {
 	Path    string
 	ModTime int64
+	Hash    string `json:"hash,omitempty"`
 }
 
 type TFileList []TFileInfo

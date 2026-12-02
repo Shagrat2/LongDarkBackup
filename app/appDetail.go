@@ -136,11 +136,11 @@ var detailTmpl = newPageTemplate("detail", `<!DOCTYPE html>
     <div class="edit-pane" id="pane-params">
       <div class="edit-section">{{T "needs_section"}}</div>
       <div class="edit-grid">
-        {{template "edit-number" dict "Field" "condition" "Ranged" true "Label" (T "condition_input") "Unit" "%" "Hint" (T "hint_condition") "Value" (num2 .Global.Condition) "Max" 100 "Step" 0.01}}
-        {{template "edit-number" dict "Field" "calories" "Ranged" true "Label" (T "calories_input") "Unit" "kcal" "Hint" (T "hint_calories") "Value" (num0 .Global.CaloriesValue) "Max" 2500 "Step" 10}}
-        {{template "edit-number" dict "Field" "thirst" "Ranged" true "Label" (T "thirst_input") "Unit" "%" "Hint" (T "hint_thirst") "Value" (num2 .Global.ThirstValue) "Max" 100 "Step" 0.01}}
-        {{template "edit-number" dict "Field" "fatigue" "Ranged" true "Label" (T "fatigue_input") "Unit" "%" "Hint" (T "hint_fatigue") "Value" (num2 .Global.FatigueValue) "Max" 100 "Step" 0.01}}
-        {{template "edit-number" dict "Field" "freezing" "Ranged" true "Label" (T "freezing_input") "Unit" "%" "Hint" (T "hint_freezing") "Value" (num2 .Global.FreezingValue) "Max" 100 "Step" 0.01}}
+        {{template "edit-number" dict "Field" "condition" "Ranged" true "Label" (T "condition_input") "Unit" "%" "Hint" (T "hint_condition") "Value" (num2 .Global.Condition) "Min" (limMin "condition") "Max" .Global.ConditionMax "Step" (limStep "condition")}}
+        {{template "edit-number" dict "Field" "calories" "Ranged" true "Label" (T "calories_input") "Unit" "kcal" "Hint" (T "hint_calories") "Value" (num0 .Global.CaloriesValue) "Min" (limMin "calories") "Max" .Global.CalorieMax "Step" (limStep "calories")}}
+        {{template "edit-number" dict "Field" "thirst" "Ranged" true "Label" (T "thirst_input") "Unit" "%" "Hint" (T "hint_thirst") "Value" (num2 .Global.ThirstValue) "Min" (limMin "thirst") "Max" (limMax "thirst") "Step" (limStep "thirst")}}
+        {{template "edit-number" dict "Field" "fatigue" "Ranged" true "Label" (T "fatigue_input") "Unit" "%" "Hint" (T "hint_fatigue") "Value" (num2 .Global.FatigueValue) "Min" (limMin "fatigue") "Max" (limMax "fatigue") "Step" (limStep "fatigue")}}
+        {{template "edit-number" dict "Field" "freezing" "Ranged" true "Label" (T "freezing_input") "Unit" "%" "Hint" (T "hint_freezing") "Value" (num2 .Global.FreezingValue) "Min" (limMin "freezing") "Max" (limMax "freezing") "Step" (limStep "freezing")}}
       </div>
 
       <div class="edit-section">{{T "afflictions_section"}}</div>
@@ -174,6 +174,8 @@ var detailTmpl = newPageTemplate("detail", `<!DOCTYPE html>
           {{if .Volume}}<span class="inv-vol{{if .BadVolume}} inv-vol-bad{{end}}"{{if .HasVolume}} data-vol-index="{{.Index}}" title="{{T "fix_volume"}}"{{end}}>{{.Volume}}</span>{{end}}
           {{if .Amount}}<span class="inv-badge">{{.Amount}}</span>{{end}}
           {{if and (ge .Condition 0.0) (lt .Condition 101.0) (gt .Condition 0.0)}}<span class="inv-fresh" style="--v:{{num0 .Condition}}">{{num0 .Condition}}%</span>{{end}}
+          {{if .Hot}}<span class="inv-hot" title="{{T "hot"}}">{{T "hot"}}</span>{{end}}
+          {{if .Cooled}}<span class="inv-cooled" title="{{T "cooled"}}">{{T "cooled"}}</span>{{end}}
           <span class="inv-cap">{{.Label}}</span>
         </label>
         {{end}}
@@ -362,27 +364,33 @@ function invSyncAddBar(){
     return;
   }
   target.textContent=invPicked.label;
-  hint.textContent=UNIT_LABELS[invPicked.unit]||'';
   input.disabled=false;
   btn.disabled=false;
   if(invPicked.unit==='liters' || invPicked.unit==='kg'){
+    hint.textContent=UNIT_LABELS[invPicked.unit]||'';
     input.step='any'; input.min='0.05'; input.value='1';
   } else if(invPicked.unit==='calories' || invPicked.unit==='none'){
-    input.step='1'; input.min='1'; input.value='1'; input.disabled=true;
+    // Items stored one per slot: the number is how many copies to add.
+    hint.textContent='{{T "copies"}}';
+    input.step='1'; input.min='1'; input.value='1';
   } else {
+    hint.textContent=UNIT_LABELS[invPicked.unit]||'';
     input.step='1'; input.min='1'; input.value='1';
   }
 }
 
 function invAdd(){
   if(!invPicked){return}
-  var units=1;
-  if(invPicked.unit==='liters'||invPicked.unit==='pieces'||invPicked.unit==='kg'){
-    units=parseFloat(document.getElementById('inv-units').value);
-    if(isNaN(units)||units<=0){units=1}
-    if(invPicked.unit==='pieces'){units=Math.max(1,Math.round(units))}
+  var units=0, copies=1;
+  var raw=parseFloat(document.getElementById('inv-units').value);
+  if(invPicked.unit==='liters'||invPicked.unit==='kg'){
+    units=(isNaN(raw)||raw<=0)?1:raw;
+  } else if(invPicked.unit==='pieces'){
+    units=(isNaN(raw)||raw<1)?1:Math.round(raw);
+  } else {
+    copies=(isNaN(raw)||raw<1)?1:Math.round(raw);
   }
-  invQueue.push({prefab:invPicked.prefab, label:invPicked.label, units:units, unit:invPicked.unit});
+  invQueue.push({prefab:invPicked.prefab, label:invPicked.label, units:units, unit:invPicked.unit, copies:copies});
   var el=document.querySelector('.inv-pick.picked');
   if(el){el.classList.remove('picked')}
   invPicked=null;
@@ -401,6 +409,7 @@ function invRenderQueue(){
     var amount='';
     if(q.unit==='liters'||q.unit==='kg'){amount=q.units+' '+UNIT_LABELS[q.unit]}
     else if(q.unit==='pieces'&&q.units>1){amount='\u00d7'+q.units}
+    else if(q.copies>1){amount='\u00d7'+q.copies}
     row.textContent=q.label+(amount?' '+amount:'');
     var x=document.createElement('button');
     x.type='button'; x.className='inv-queue-del'; x.textContent='\u00d7';
@@ -440,8 +449,11 @@ function doEdit(){
   if(invQueue.length>0){
     var items=[], amounts=[];
     for(var a=0;a<invQueue.length;a++){
-      items.push(invQueue[a].prefab);
-      amounts.push(invQueue[a].units);
+      var q=invQueue[a], copies=q.copies||1;
+      for(var c=0;c<copies;c++){
+        items.push(q.prefab);
+        amounts.push(q.units);
+      }
     }
     body.add_items=items;
     body.add_amounts=amounts;
@@ -492,7 +504,7 @@ func ImgHandler(w http.ResponseWriter, r *http.Request) {
 func SaveDetailHandler(w http.ResponseWriter, r *http.Request) {
 	id := filepath.Base(r.URL.Path)
 
-	info, err := loadInfo(id)
+	info, err := loadInfoForce(id)
 	if err != nil {
 		http.Error(w, "Save not found", http.StatusNotFound)
 		return
@@ -534,8 +546,24 @@ type InventoryRow struct {
 	BadVolume bool    // stored volume is implausible (game bug or corruption)
 	HasVolume bool    // the item is a container with a stored volume
 	Condition float64 // m_CurrentHPProxy, 0 when the game stores none
+	Hot       bool    // heated food/drink still warm
+	Cooled    bool    // heated food/drink that has cooled down
 	IconURL   template.URL
 	Category  string
+}
+
+// foodHotHours is how long heated food/drink stays hot, in game hours.
+const foodHotHours = 1.0
+
+// foodHeatState reports whether a heated item is still hot or has cooled.
+func foodHeatState(times int, heatHours, now float64) (hot, cooled bool) {
+	if times <= 0 {
+		return false, false
+	}
+	if now-heatHours <= foodHotHours {
+		return true, false
+	}
+	return false, true
 }
 
 // inventoryRows flattens the parsed inventory for rendering.
@@ -551,6 +579,7 @@ func inventoryRows(gd GlobalData) []InventoryRow {
 		if d, ok := catalogByPrefab[it.Prefab]; ok {
 			icon = d.Icon
 		}
+		hot, cooled := foodHeatState(it.HeatedTimes, it.HeatHours, gd.HoursPlayed)
 		out = append(out, InventoryRow{
 			Index:     i,
 			Prefab:    it.Prefab,
@@ -560,6 +589,8 @@ func inventoryRows(gd GlobalData) []InventoryRow {
 			BadVolume: it.VolumeUnit == unitsLiters && !it.VolumeOK,
 			HasVolume: it.VolumeUnit == unitsLiters,
 			Condition: it.Condition,
+			Hot:       hot,
+			Cooled:    cooled,
 			IconURL:   template.URL(iconDataURL(itemIcon(it.Prefab, cat, icon))),
 			Category:  cat,
 		})
@@ -580,11 +611,6 @@ func formatAmount(v float64, kind unitKind) string {
 		return fmt.Sprintf("%.0f %s", v*1000, T(MsgMl))
 	case unitsCalories:
 		return fmt.Sprintf("%.0f %s", v, T(MsgUnitCalories))
-	case unitsKg:
-		if v < 0.01 {
-			return ""
-		}
-		return fmt.Sprintf("%.2f %s", v, T(MsgUnitKg))
 	case unitsPercent:
 		return fmt.Sprintf("%.0f%%", v)
 	default:
@@ -657,10 +683,8 @@ func catalogUnits(d itemDef) string {
 	case kindWater, kindLiquid, kindKerosene:
 		return "liters"
 	case kindFood:
-		if _, ok := foodMasses[d.Prefab]; ok {
-			return "kg"
-		}
-		return "calories"
+		// Food is added in pieces; the piece's own calories come with it.
+		return "pieces"
 	case kindStack:
 		return "pieces"
 	}

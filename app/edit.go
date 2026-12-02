@@ -88,21 +88,50 @@ func (e SaveEdit) Empty() bool {
 	return true
 }
 
+// editLimit is the allowed range for one editable numeric field.
+type editLimit struct {
+	Min  float64
+	Max  float64
+	Step float64
+}
+
+// editLimits holds the hard server-side validation bounds for the editor's
+// numeric fields. The form uses these for most fields, but the condition and
+// calorie sliders are additionally capped per save (ConditionMax/CalorieMax);
+// those caps are advisory for the UI while these bounds remain the API limit.
+var editLimits = map[string]editLimit{
+	"condition": {0, 100, 0.01}, // percent
+	"calories":  {0, 2500, 10},  // kcal reserve
+	"thirst":    {0, 100, 0.01}, // percent
+	"fatigue":   {0, 100, 0.01}, // percent
+	"freezing":  {0, 100, 0.01}, // percent
+}
+
+func editLimitFor(field string) editLimit {
+	if l, ok := editLimits[field]; ok {
+		return l
+	}
+	return editLimit{0, 100, 1}
+}
+
 // validate checks numeric ranges.
 func (e SaveEdit) validate() error {
-	type rng struct {
-		v        *float64
-		min, max float64
-	}
-	for _, r := range []rng{
-		{e.Condition, 0, 100},
-		{e.Thirst, 0, 100},
-		{e.Fatigue, 0, 100},
-		{e.Freezing, 0, 100},
-		{e.Calories, 0, 5000},
+	for _, f := range []struct {
+		name string
+		v    *float64
+	}{
+		{"condition", e.Condition},
+		{"thirst", e.Thirst},
+		{"fatigue", e.Fatigue},
+		{"freezing", e.Freezing},
+		{"calories", e.Calories},
 	} {
-		if r.v != nil && (*r.v < r.min || *r.v > r.max) {
-			return fmt.Errorf(T(MsgRangeErr), r.min, r.max)
+		if f.v == nil {
+			continue
+		}
+		lim := editLimitFor(f.name)
+		if *f.v < lim.Min || *f.v > lim.Max {
+			return fmt.Errorf(T(MsgRangeErr), lim.Min, lim.Max)
 		}
 	}
 	for k := range e.Afflictions {
@@ -182,10 +211,13 @@ func parseLenientMap(s string) map[string]interface{} {
 }
 
 // restoreUnityTokens converts the finite stand-ins used by parseLenientMap
-// back to the Infinity tokens Unity itself writes to save files.
+// back to the Infinity tokens Unity itself writes to save files. The token can
+// appear after ':', ',' or '[' (object value, array element, array start).
 func restoreUnityTokens(s string) string {
-	s = strings.ReplaceAll(s, ":-1e+38", ":-Infinity")
-	s = strings.ReplaceAll(s, ":1e+38", ":Infinity")
+	for _, p := range []string{":", ",", "["} {
+		s = strings.ReplaceAll(s, p+"-1e+38", p+"-Infinity")
+		s = strings.ReplaceAll(s, p+"1e+38", p+"Infinity")
+	}
 	return s
 }
 
@@ -570,14 +602,6 @@ func applyEdit(g map[string]interface{}, e SaveEdit) error {
 	if e.Condition != nil {
 		if err := withDictEntry(g, "m_Condition_Serialized", func(m map[string]interface{}) {
 			m["m_CurrentHPProxy"] = *e.Condition
-			if *e.Condition >= 100 {
-				if _, ok := m["m_CanPlayNearDeathMusic"]; ok {
-					m["m_CanPlayNearDeathMusic"] = false
-				}
-				if _, ok := m["m_ConditionLevelForPreviousVoiceOver"]; ok {
-					m["m_ConditionLevelForPreviousVoiceOver"] = "Healthy"
-				}
-			}
 		}); err != nil {
 			return err
 		}
@@ -587,8 +611,15 @@ func applyEdit(g map[string]interface{}, e SaveEdit) error {
 		if err := withDictEntry(g, "m_Hunger_Serialized", func(m map[string]interface{}) {
 			m["m_CurrentReserveCaloriesProxy"] = *e.Calories
 			if *e.Calories > 0 {
-				m["m_NumHoursStarving"] = float64(0)
+				// A fed save in the game stores only the calorie proxy; the
+				// starvation timer/flag fields are absent. Keeping them (even as
+				// 0/false) still made the game show the "starving" icon, so drop
+				// them to mirror a real fed save.
+				delete(m, "m_NumHoursStarving")
 				delete(m, "m_StarvingInLog")
+				if _, ok := m["m_HungerLevelForPreviousVoiceOver"]; ok {
+					m["m_HungerLevelForPreviousVoiceOver"] = "NotHungry"
+				}
 			}
 		}); err != nil {
 			return err
@@ -864,9 +895,13 @@ func editSaveBytes(raw []byte, e SaveEdit) ([]byte, error) {
 		return nil, fmt.Errorf("decompress save: %w", err)
 	}
 
-	top := parseLenientMap(string(buf))
-	if top == nil {
-		return nil, fmt.Errorf("parse save: not a JSON object")
+	// The outer save is valid JSON: Unity's Infinity/NaN tokens only appear
+	// inside the nested *_Serialized strings, so parse strictly to keep every
+	// untouched entry byte-for-byte intact. Only the entries being edited are
+	// parsed leniently (see parseLenientMap / withDictEntry).
+	var top map[string]interface{}
+	if err := json.Unmarshal(buf, &top); err != nil {
+		return nil, fmt.Errorf("parse save: %w", err)
 	}
 
 	mDict, ok := top["m_Dict"].(map[string]interface{})
@@ -1026,6 +1061,10 @@ func findSandboxFile(dir string) string {
 	return sandboxFile
 }
 
+// internalDir is the hidden subfolder for edit-safety snapshots. The backup
+// list hides folders whose name starts with "_"; keep this in sync.
+const internalDir = "_internal"
+
 // newBackupDir returns a new timestamped backup folder path that does not exist yet.
 func newBackupDir(backupRoot string) string {
 	name := time.Now().Format("2006-01-02-15-04-05")
@@ -1056,7 +1095,7 @@ func snapshotLiveSave() (string, error) {
 		return "", fmt.Errorf("backup folder and game saves folder are the same: %s", backupRoot)
 	}
 
-	dir := newBackupDir(backupRoot)
+	dir := newBackupDir(filepath.Join(backupRoot, internalDir))
 
 	entries, err := os.ReadDir(dataRoot)
 	if err != nil {
@@ -1103,7 +1142,7 @@ func preserveBackupFolder(srcDir string) (string, error) {
 		return "", err
 	}
 
-	dir := newBackupDir(backupRoot)
+	dir := newBackupDir(filepath.Join(backupRoot, internalDir))
 
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
@@ -1175,6 +1214,7 @@ func EditSave(id string, e SaveEdit) error {
 
 	// Drop cached metadata so the page shows the edited condition.
 	os.Remove(filepath.Join(dir, "info.json"))
+	bumpDataVersion()
 
 	// 3. Apply the edited save to the game saves folder atomically. Only the
 	// file that was actually edited is written; sibling save slots in the

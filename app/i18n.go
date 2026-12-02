@@ -47,6 +47,11 @@ const (
 	MsgEditEmpty        = "edit_empty"
 	MsgEditBadRequest   = "edit_bad_request"
 	MsgEditApplyFailed  = "edit_apply_failed"
+	MsgDelete           = "delete"
+	MsgDeleteConfirm    = "delete_confirm"
+	MsgDeleteDay        = "delete_day"
+	MsgDeleteSave       = "delete_save"
+	MsgDeleteFailed     = "delete_failed"
 	MsgUnknownAffl      = "unknown_affliction"
 	MsgUnknownItem      = "unknown_item"
 	MsgInventorySec     = "inventory_section"
@@ -54,6 +59,9 @@ const (
 	MsgRemoveSelected   = "remove_selected"
 	MsgUnits            = "units"
 	MsgQuantity         = "quantity"
+	MsgCopies           = "copies"
+	MsgHot              = "hot"
+	MsgCooled           = "cooled"
 	MsgUnitPieces       = "unit_pieces"
 	MsgUnitLiters       = "unit_liters"
 	MsgUnitCalories     = "unit_calories"
@@ -180,17 +188,22 @@ var translations = map[Lang]map[string]string{
 		MsgEdit:             "ИЗМЕНИТЬ",
 		MsgEditTitle:        "РЕДАКТОР СОХРАНЕНИЯ",
 		MsgConditionInput:   "Здоровье (100% — полное)",
-		MsgCaloriesInput:    "Запас калорий",
+		MsgCaloriesInput:    "Голод",
 		MsgThirstInput:      "Жажда (100% — хочет пить)",
 		MsgFatigueInput:     "Усталость (100% — вымотан)",
 		MsgFreezingInput:    "Замерзание (100% — замёрз)",
 		MsgNeedsSection:     "Основные параметры",
 		MsgAfflSection:      "Болезни",
-		MsgEditWarn:         "Перед сохранением будет создан бэкап текущих файлов сохранения. Изменения будут применены к сохранению игры.",
+		MsgEditWarn:         "Перед сохранением будет создан бэкап текущих файлов сохранения. Закройте игру: если она запущена, она перезапишет изменения и правка не применится.",
 		MsgRangeErr:         "Значение должно быть от %v до %v",
 		MsgEditEmpty:        "Изменений нет",
 		MsgEditBadRequest:   "Некорректный запрос",
 		MsgEditApplyFailed:  "Не удалось применить изменения к сохранению",
+		MsgDelete:           "Удалить",
+		MsgDeleteConfirm:    "Удалить выбранные бэкапы? Действие необратимо.",
+		MsgDeleteDay:        "Удалить день",
+		MsgDeleteSave:       "Удалить сохранение",
+		MsgDeleteFailed:     "Не удалось удалить бэкап",
 		MsgUnknownAffl:      "Неизвестная болезнь: %s",
 		MsgUnknownItem:      "Неизвестный предмет: %s",
 		MsgInventorySec:     "Инвентарь",
@@ -198,6 +211,9 @@ var translations = map[Lang]map[string]string{
 		MsgRemoveSelected:   "Удалить",
 		MsgUnits:            "Кол-во",
 		MsgQuantity:         "Количество",
+		MsgCopies:           "Копий",
+		MsgHot:              "горячий",
+		MsgCooled:           "остыл",
 		MsgUnitPieces:       "шт",
 		MsgUnitLiters:       "л",
 		MsgLiters:           "л",
@@ -322,17 +338,22 @@ var translations = map[Lang]map[string]string{
 		MsgEdit:             "EDIT",
 		MsgEditTitle:        "SAVE EDITOR",
 		MsgConditionInput:   "Health (100% = full)",
-		MsgCaloriesInput:    "Calorie reserve",
+		MsgCaloriesInput:    "Hunger",
 		MsgThirstInput:      "Thirst (100% = thirsty)",
 		MsgFatigueInput:     "Fatigue (100% = exhausted)",
 		MsgFreezingInput:    "Freezing (100% = frozen)",
 		MsgNeedsSection:     "Main parameters",
 		MsgAfflSection:      "Afflictions",
-		MsgEditWarn:         "A backup of the current save files will be created before saving. Changes will be applied to the game save.",
+		MsgEditWarn:         "A backup of the current save files will be created before saving. Close the game first: if it is running it will overwrite the changes and the edit will not apply.",
 		MsgRangeErr:         "Value must be between %v and %v",
 		MsgEditEmpty:        "Nothing to change",
 		MsgEditBadRequest:   "Invalid request",
 		MsgEditApplyFailed:  "Failed to apply changes to the save",
+		MsgDelete:           "Delete",
+		MsgDeleteConfirm:    "Delete the selected backups? This cannot be undone.",
+		MsgDeleteDay:        "Delete day",
+		MsgDeleteSave:       "Delete save",
+		MsgDeleteFailed:     "Failed to delete backup",
 		MsgUnknownAffl:      "Unknown affliction: %s",
 		MsgUnknownItem:      "Unknown item: %s",
 		MsgInventorySec:     "Inventory",
@@ -340,6 +361,9 @@ var translations = map[Lang]map[string]string{
 		MsgRemoveSelected:   "Remove",
 		MsgUnits:            "Count",
 		MsgQuantity:         "Quantity",
+		MsgCopies:           "Copies",
+		MsgHot:              "hot",
+		MsgCooled:           "cooled",
 		MsgUnitPieces:       "pcs",
 		MsgUnitLiters:       "L",
 		MsgLiters:           "L",

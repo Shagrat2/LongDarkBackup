@@ -232,6 +232,7 @@ a { color: inherit; }
 
 /* ── Save Section (accordion by DisplayName) ── */
 .save-section {
+  position: relative;
   margin-bottom: 0.5rem;
 }
 
@@ -239,7 +240,7 @@ a { color: inherit; }
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 0.8rem 0;
+  padding: 0.8rem 1.8rem 0.8rem 0;
   border-bottom: 1px solid rgba(100, 120, 140, 0.3);
   cursor: pointer;
   user-select: none;
@@ -284,6 +285,7 @@ a { color: inherit; }
 
 /* ── Date Section (collapsible) ── */
 .date-section {
+  position: relative;
   margin-top: 0.5rem;
 }
 
@@ -291,7 +293,7 @@ a { color: inherit; }
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 0.8rem 0;
+  padding: 0.8rem 1.8rem 0.8rem 0;
   border-bottom: 1px solid rgba(100, 120, 140, 0.15);
   cursor: pointer;
   user-select: none;
@@ -335,6 +337,53 @@ a { color: inherit; }
   gap: 1rem;
   padding: 1rem 0;
 }
+
+/* ── Delete controls ── */
+.card-wrap { position: relative; }
+.card-wrap .card { height: 100%; }
+
+.card-del {
+  position: absolute;
+  top: 0.35rem;
+  right: 0.35rem;
+  z-index: 3;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.4);
+  background: rgba(18, 24, 34, 0.85);
+  color: #ff6b6b;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.card-del:hover { background: #a11a28; color: #fff; }
+
+.del-form { display: inline; margin: 0; }
+
+.section-actions {
+  position: absolute;
+  top: 0.7rem;
+  right: 0.25rem;
+  z-index: 3;
+}
+
+.section-del {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.4);
+  background: rgba(18, 24, 34, 0.85);
+  color: #ff6b6b;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.section-del:hover { background: #a11a28; color: #fff; }
 
 /* ── Card ── */
 .card {
@@ -827,6 +876,22 @@ a { color: inherit; }
   padding: 0 0.22rem;
   line-height: 1.1;
 }
+
+.inv-hot,
+.inv-cooled {
+  position: absolute;
+  top: 0.2rem;
+  left: 0.25rem;
+  z-index: 1;
+  font-size: 0.6rem;
+  font-weight: 600;
+  border-radius: 6px;
+  padding: 0 0.25rem;
+  line-height: 1.15rem;
+}
+
+.inv-hot { background: #7a3b00; color: #ffd08a; }
+.inv-cooled { background: #2a303a; color: #9aa4b2; }
 
 .inv-cap {
   display: block;

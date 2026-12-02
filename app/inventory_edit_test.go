@@ -110,10 +110,9 @@ func TestEditRemoveRejectsBadIndex(t *testing.T) {
 }
 
 func TestEditAddItems(t *testing.T) {
-	units := 5.0
 	edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{
-		AddItems: []string{"GEAR_Coal", "GEAR_CandyBar"},
-		AddUnits: &units,
+		AddItems:   []string{"GEAR_Coal", "GEAR_CandyBar"},
+		AddAmounts: []float64{5, 1},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -185,14 +184,17 @@ func TestEditAllKindsAdd(t *testing.T) {
 	for _, d := range inventoryCatalog {
 		prefabs = append(prefabs, d.Prefab)
 	}
-	units := 2.0
+	// One piece of every item, so each catalog entry lands exactly once.
+	units := 1.0
 	edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{AddItems: prefabs, AddUnits: &units})
 	if err != nil {
 		t.Fatalf("adding every catalog item failed: %v", err)
 	}
 	inv := invOf(t, edited)
-	if len(inv.Items()) != 3+len(prefabs) {
-		t.Fatalf("items = %d, want %d", len(inv.Items()), 3+len(prefabs))
+	// Every prefab adds one piece: food is counted in pieces, not weight.
+	want := 3 + len(prefabs)
+	if len(inv.Items()) != want {
+		t.Fatalf("items = %d, want %d", len(inv.Items()), want)
 	}
 	// Every added gear is valid JSON with the required fields.
 	for i := 3; i < len(inv.gear); i++ {
@@ -407,10 +409,13 @@ func TestEditSetVolumeRejectsPlainItem(t *testing.T) {
 }
 
 func TestSetContainerVolume(t *testing.T) {
-	cases := []struct{ gear, key, field string }{
-		{`{"m_WaterSupplySerialized":"{\"m_VolumeProxy\":1206899968}"}`, "m_WaterSupplySerialized", "m_VolumeProxy"},
-		{`{"m_LiquidItemSerialized":"{\"m_LiquidLitersProxy\":5e8}"}`, "m_LiquidItemSerialized", "m_LiquidLitersProxy"},
-		{`{"m_KeroseneLampItemSerialized":"{}"}`, "m_KeroseneLampItemSerialized", "m_CurrentFuelLitersProxy"},
+	cases := []struct {
+		gear, key, field string
+		want             float64
+	}{
+		{`{"m_WaterSupplySerialized":"{\"m_VolumeProxy\":1206899968}"}`, "m_WaterSupplySerialized", "m_VolumeProxy", 1.75e9},
+		{`{"m_LiquidItemSerialized":"{\"m_LiquidLitersProxy\":5e8}"}`, "m_LiquidItemSerialized", "m_LiquidLitersProxy", 1.75e9},
+		{`{"m_KeroseneLampItemSerialized":"{}"}`, "m_KeroseneLampItemSerialized", "m_CurrentFuelLitersProxy", 1.75},
 	}
 	for _, c := range cases {
 		var g map[string]interface{}
@@ -421,8 +426,8 @@ func TestSetContainerVolume(t *testing.T) {
 			t.Fatalf("%s: reported not a container", c.key)
 		}
 		sub := deserialize(g, c.key)
-		if v, _ := sub[c.field].(float64); v != 1.75 {
-			t.Fatalf("%s: %s = %v, want 1.75", c.key, c.field, sub[c.field])
+		if v, _ := sub[c.field].(float64); v != c.want {
+			t.Fatalf("%s: %s = %v, want %v", c.key, c.field, sub[c.field], c.want)
 		}
 	}
 	// Plain items are not containers.
@@ -488,70 +493,95 @@ func TestEditSetVolumeOnWater(t *testing.T) {
 	}
 }
 
-// TestAddMeatByWeight adds venison by kilograms and checks mass and calories.
-func TestAddMeatByWeight(t *testing.T) {
-	kg := 2.5
+// addedGear returns the gear entries the edit appended after n0 items.
+func addedGear(t *testing.T, raw []byte, n0 int) []map[string]interface{} {
+	t.Helper()
+	inv := invOf(t, raw)
+	if len(inv.gear) < n0 {
+		t.Fatalf("inventory shrank: %d < %d entries", len(inv.gear), n0)
+	}
+	return inv.gear[n0:]
+}
+
+// foodFacts reads the weight and total calories of a food gear entry.
+func foodFacts(gear map[string]interface{}) (kg, cal float64) {
+	w, _ := gear["m_WeightKG"].(float64)
+	food := deserialize(gear, "m_FoodItemSerialized")
+	c, _ := food["m_CaloriesTotal"].(float64)
+	return normalizeWeight(w), c
+}
+
+// TestAddFoodInPieces adds every kind of food by piece count and checks that
+// each piece keeps the game's own weight and calories.
+func TestAddFoodInPieces(t *testing.T) {
+	cases := []struct {
+		prefab string
+		pieces int
+		kg     float64
+		cal    float64
+	}{
+		{"GEAR_CuredMeat", 3, 0.25, 900},
+		{"GEAR_CookedMeatDeer", 12, 0.25, 1000},
+		{"GEAR_CookedMeatRabbit", 2, 1, 450},
+		{"GEAR_BeefJerky", 5, 0.1, 350},
+		{"GEAR_GranolaBar", 4, 0.1, 300},
+		{"GEAR_CannedBeans", 2, 0, 600},
+	}
+	for _, c := range cases {
+		edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{
+			AddItems:   []string{c.prefab},
+			AddAmounts: []float64{float64(c.pieces)},
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", c.prefab, err)
+		}
+		inv := invOf(t, edited)
+		var added []map[string]interface{}
+		for i, e := range inv.entries {
+			if e["m_PrefabName"] == c.prefab {
+				added = append(added, inv.gear[i])
+			}
+		}
+		if len(added) != c.pieces {
+			t.Fatalf("%s: %d entries, want %d pieces", c.prefab, len(added), c.pieces)
+		}
+		for _, gear := range added {
+			kg, cal := foodFacts(gear)
+			if kg != c.kg || cal != c.cal {
+				t.Fatalf("%s: piece = %v kg, %v kcal; want %v kg, %v kcal", c.prefab, kg, cal, c.kg, c.cal)
+			}
+		}
+		last := inv.Items()[len(inv.Items())-1]
+		if last.Unit != unitsCalories || last.Units != c.cal {
+			t.Fatalf("%s: shown as %+v, want %v kcal", c.prefab, last, c.cal)
+		}
+	}
+}
+
+// TestAddFoodRejectsFraction ensures a piece count must be whole.
+func TestAddFoodRejectsFraction(t *testing.T) {
+	_, err := editSaveBytes(invSaveFixture(t), SaveEdit{
+		AddItems:   []string{"GEAR_CuredMeat"},
+		AddAmounts: []float64{1.5},
+	})
+	if err == nil {
+		t.Fatal("expected an error for 1.5 pieces")
+	}
+}
+
+// TestAddedFoodRepeatedAddsMerge checks that asking for the same food several
+// times in one request lands as that many pieces.
+func TestAddedFoodRepeatedAddsMerge(t *testing.T) {
+	n0 := len(invOf(t, invSaveFixture(t)).gear)
 	edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{
-		AddItems:   []string{"GEAR_CookedMeatDeer"},
-		AddAmounts: []float64{kg},
+		AddItems:   []string{"GEAR_BeefJerky", "GEAR_BeefJerky", "GEAR_BeefJerky"},
+		AddAmounts: []float64{1, 2, 3},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	items := invOf(t, edited).Items()
-	last := items[len(items)-1]
-	if last.Prefab != "GEAR_CookedMeatDeer" {
-		t.Fatalf("last = %+v", last)
-	}
-	if last.Unit != unitsKg || last.Units != 2.5 {
-		t.Fatalf("meat amount = (%v,%v), want (2.5, kg)", last.Units, last.Unit)
-	}
-	if got, want := formatAmount(last.Units, last.Unit), "2.50 "+T(MsgUnitKg); got != want {
-		t.Fatalf("formatted = %q, want %q", got, want)
-	}
-
-	// The stored gear carries a matching weight and 960 kcal per kg.
-	inv := invOf(t, edited)
-	gear := inv.gear[len(inv.gear)-1]
-	if w, _ := gear["m_WeightKG"].(float64); w != 2.5e9 {
-		t.Fatalf("stored weight = %v, want 2.5e9 (2.5 kg in nanograms)", w)
-	}
-	food := deserialize(gear, "m_FoodItemSerialized")
-	if v, _ := food["m_CaloriesTotal"].(float64); v != 2400 {
-		t.Fatalf("calories = %v, want 2400 (2.5 kg * 960)", v)
-	}
-}
-
-// TestMeatDefaultWeight adds meat without an amount and gets one kilogram.
-func TestMeatDefaultWeight(t *testing.T) {
-	edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{AddItems: []string{"GEAR_CuredMeat"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	items := invOf(t, edited).Items()
-	last := items[len(items)-1]
-	if last.Unit != unitsKg {
-		t.Fatalf("unit = %v, want kg", last.Unit)
-	}
-	if last.Units != 1 {
-		t.Fatalf("default amount = %v, want 1 kg", last.Units)
-	}
-}
-
-// TestPackagedFoodIsSingle confirms packaged food still counts as one piece.
-func TestPackagedFoodIsSingle(t *testing.T) {
-	edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{AddItems: []string{"GEAR_CandyBar"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	inv := invOf(t, edited)
-	gear := inv.gear[len(inv.gear)-1]
-	food := deserialize(gear, "m_FoodItemSerialized")
-	if v, _ := food["m_CaloriesTotal"].(float64); v != 250 {
-		t.Fatalf("candy bar calories = %v, want 250", v)
-	}
-	if _, has := gear["m_WeightKG"]; has {
-		t.Fatal("packaged food should not get a weight override")
+	if got := len(addedGear(t, edited, n0)); got != 6 {
+		t.Fatalf("jerky pieces = %d, want 6", got)
 	}
 }
 
@@ -609,12 +639,72 @@ func TestCatalogUnitsMatchesStoredAmounts(t *testing.T) {
 		{itemDef{Prefab: "GEAR_ClothingParka", Kind: kindClothing}, "none"},
 		{itemDef{Prefab: "GEAR_Arrow", Kind: kindStack}, "pieces"},
 		{itemDef{Prefab: "GEAR_WaterSupplyPotable", Kind: kindWater}, "liters"},
-		{itemDef{Prefab: "GEAR_CandyBar", Kind: kindFood}, "calories"},
-		{itemDef{Prefab: "GEAR_CookedMeatDeer", Kind: kindFood}, "kg"},
+		{itemDef{Prefab: "GEAR_CandyBar", Kind: kindFood}, "pieces"},
+		{itemDef{Prefab: "GEAR_CookedMeatDeer", Kind: kindFood}, "pieces"},
 	}
 	for _, c := range cases {
 		if got := catalogUnits(c.def); got != c.want {
 			t.Errorf("%s: catalogUnits = %q, want %q", c.def.Prefab, got, c.want)
 		}
+	}
+}
+
+// TestAddRifleHasWeaponState guards the fix for the invalid weapon item that
+// made the game kill the character: a rifle must carry m_WeaponItemSerialized
+// and a weight.
+func TestAddRifleHasWeaponState(t *testing.T) {
+	edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{AddItems: []string{"GEAR_Rifle"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := invOf(t, edited)
+	var gear map[string]interface{}
+	for i, e := range inv.entries {
+		if e["m_PrefabName"] == "GEAR_Rifle" {
+			gear = inv.gear[i]
+		}
+	}
+	if gear == nil {
+		t.Fatal("rifle was not added")
+	}
+	if _, ok := gear["m_WeaponItemSerialized"]; !ok {
+		t.Fatal("added rifle has no m_WeaponItemSerialized")
+	}
+	if w, _ := gear["m_WeightKG"].(float64); w <= 0 {
+		t.Fatalf("added rifle weight = %v, want > 0", gear["m_WeightKG"])
+	}
+}
+
+// TestAddWaterUsesNanoliters verifies added water is written in the same
+// nanoliter scale real saves use.
+func TestAddWaterUsesNanoliters(t *testing.T) {
+	amount := 2.5
+	edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{
+		AddItems: []string{"GEAR_WaterSupplyPotable"},
+		AddUnits: &amount,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := invOf(t, edited)
+	var vol float64
+	found := false
+	for i, e := range inv.entries {
+		if e["m_PrefabName"] != "GEAR_WaterSupplyPotable" {
+			continue
+		}
+		w := deserialize(inv.gear[i], "m_WaterSupplySerialized")
+		if w == nil {
+			continue
+		}
+		if v, ok := w["m_VolumeProxy"].(float64); ok {
+			vol, found = v, true // keep the last match: the newly added item
+		}
+	}
+	if !found {
+		t.Fatal("water was not added")
+	}
+	if vol < 2.4e9 || vol > 2.6e9 {
+		t.Fatalf("added water volume = %v, want ~2.5e9 nanoliters", vol)
 	}
 }

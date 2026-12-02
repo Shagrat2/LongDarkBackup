@@ -218,18 +218,23 @@ func TestEditConditionOnly(t *testing.T) {
 	}
 }
 
-func TestEditCondition100FreshStart(t *testing.T) {
+func TestEditCondition100OnlyChangesHP(t *testing.T) {
 	edited, err := editSaveBytes(makeSaveBytes(t), SaveEdit{Condition: ptr(100)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, global := parseEdited(t, edited)
 	cond := subEntry(t, global, "m_Condition_Serialized")
-	if v, _ := cond["m_CanPlayNearDeathMusic"].(bool); v {
-		t.Fatal("m_CanPlayNearDeathMusic should be false at 100%")
+	if v := num(t, cond, "m_CurrentHPProxy"); v != 100 {
+		t.Fatalf("HP = %v, want 100", v)
 	}
-	if v, _ := cond["m_ConditionLevelForPreviousVoiceOver"].(string); v != "Healthy" {
-		t.Fatalf("voice-over level = %q, want Healthy", v)
+	// The editor must not touch the voice-over / near-death flags: changing them
+	// is what made the game kill the character at 100%.
+	if v, _ := cond["m_CanPlayNearDeathMusic"].(bool); !v {
+		t.Fatal("m_CanPlayNearDeathMusic must stay untouched (true)")
+	}
+	if v, _ := cond["m_ConditionLevelForPreviousVoiceOver"].(string); v != "Dying" {
+		t.Fatalf("voice-over level = %q, want untouched Dying", v)
 	}
 }
 
@@ -250,8 +255,8 @@ func TestEditNeeds(t *testing.T) {
 	if v := num(t, hunger, "m_CurrentReserveCaloriesProxy"); v != 2000 {
 		t.Fatalf("calories = %v, want 2000", v)
 	}
-	if v := num(t, hunger, "m_NumHoursStarving"); v != 0 {
-		t.Fatalf("starving hours = %v, want 0", v)
+	if _, ok := hunger["m_NumHoursStarving"]; ok {
+		t.Fatal("m_NumHoursStarving should be removed when fed")
 	}
 	if v := num(t, subEntry(t, global, "m_Thirst_Serialized"), "m_CurrentThirstProxy"); v != 80 {
 		t.Fatalf("thirst = %v, want 80", v)
@@ -413,6 +418,75 @@ func TestEditPreservesStrings(t *testing.T) {
 	}
 }
 
+// TestEditPreservesUntouchedInfinity verifies that an entry the user did not
+// edit keeps Unity's Infinity token instead of being rewritten as 1e38.
+func TestEditPreservesUntouchedInfinity(t *testing.T) {
+	global := map[string]interface{}{
+		"m_Condition_Serialized":  `{"m_CurrentHPProxy":12}`,
+		"m_EnergyBoostSerialized": `{"m_LastUsageTimeInGameHours":-Infinity}`,
+	}
+	top := map[string]interface{}{
+		"m_Dict": map[string]interface{}{
+			"info":   mustEncodeEntry(t, []byte(`{"m_Condition":12}`)),
+			"global": mustEncodeEntry(t, mustJSON(t, global)),
+		},
+	}
+	raw := compressForTest(t, mustJSON(t, top))
+	edited, err := editSaveBytes(raw, SaveEdit{Condition: ptr(100)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g := rawDictText(t, edited, "global")
+	if strings.Contains(g, "-1e38") || strings.Contains(g, "-1e+38") {
+		t.Fatalf("untouched Infinity token was rewritten: %s", g)
+	}
+	if !strings.Contains(g, `m_LastUsageTimeInGameHours\":-Infinity`) {
+		t.Fatalf("untouched Infinity token was lost: %s", g)
+	}
+}
+
+// TestEditCaloriesClearsStarvationFields verifies that setting calories mirrors
+// a real fed save: the calorie proxy is set, and the starvation timer/flag are
+// removed (a real fed save omits them).
+func TestEditCaloriesClearsStarvationFields(t *testing.T) {
+	edited, err := editSaveBytes(makeSaveBytes(t), SaveEdit{Calories: ptr(2000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, global := parseEdited(t, edited)
+	h := subEntry(t, global, "m_Hunger_Serialized")
+	if v, _ := h["m_CurrentReserveCaloriesProxy"].(float64); v != 2000 {
+		t.Fatalf("calories = %v, want 2000", h["m_CurrentReserveCaloriesProxy"])
+	}
+	if _, ok := h["m_NumHoursStarving"]; ok {
+		t.Fatal("m_NumHoursStarving should be removed when fed")
+	}
+	if _, ok := h["m_StarvingInLog"]; ok {
+		t.Fatal("m_StarvingInLog should be removed when fed")
+	}
+	if lvl, ok := h["m_HungerLevelForPreviousVoiceOver"].(string); ok && lvl == "Starving" {
+		t.Fatal("hunger level must not stay Starving")
+	}
+}
+
+// TestValidatePerFieldLimits checks each field uses its own range.
+func TestValidatePerFieldLimits(t *testing.T) {
+	v := func(f float64) *float64 { return &f }
+	if err := (SaveEdit{Calories: v(2500)}).validate(); err != nil {
+		t.Fatalf("calories 2500 should be allowed: %v", err)
+	}
+	if err := (SaveEdit{Calories: v(2501)}).validate(); err == nil {
+		t.Fatal("calories above 2500 must be rejected")
+	}
+	if err := (SaveEdit{Condition: v(101)}).validate(); err == nil {
+		t.Fatal("condition above 100 must be rejected")
+	}
+	if err := (SaveEdit{Thirst: v(-1)}).validate(); err == nil {
+		t.Fatal("negative thirst must be rejected")
+	}
+}
+
 // ── Handler tests ──
 
 func editFixture(t *testing.T) (id, backups, data, sandboxPath string) {
@@ -461,6 +535,9 @@ func snapshotDirs(t *testing.T, backups, except string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(backups)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
 		t.Fatal(err)
 	}
 	var out []string
@@ -518,15 +595,16 @@ func TestEditAppliesToLiveSave(t *testing.T) {
 		t.Fatal("info.json should be removed after edit")
 	}
 
-	// Two snapshots are created: the previous live files and the pristine
-	// copy of the selected backup.
-	snaps := snapshotDirs(t, backups, id)
+	// Two snapshots are created in the hidden _internal folder: the previous
+	// live files and the pristine copy of the selected backup.
+	snapRoot := filepath.Join(backups, "_internal")
+	snaps := snapshotDirs(t, snapRoot, "")
 	if len(snaps) != 2 {
 		t.Fatalf("expected two snapshot folders (live + preserved backup), got %v", snaps)
 	}
 	liveSnap, preservedSnap := "", ""
 	for _, s := range snaps {
-		if _, err := os.Stat(filepath.Join(backups, s, "profile_survival.1")); err == nil {
+		if _, err := os.Stat(filepath.Join(snapRoot, s, "profile_survival.1")); err == nil {
 			liveSnap = s
 			continue
 		}
@@ -535,21 +613,21 @@ func TestEditAppliesToLiveSave(t *testing.T) {
 	if liveSnap == "" || preservedSnap == "" {
 		t.Fatalf("missing snapshot folders: %v", snaps)
 	}
-	snapSandbox, err := os.ReadFile(filepath.Join(backups, liveSnap, "sandbox"))
+	snapSandbox, err := os.ReadFile(filepath.Join(snapRoot, liveSnap, "sandbox"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(snapSandbox) != "live sandbox" {
 		t.Fatalf("snapshot sandbox = %q, want old live content", snapSandbox)
 	}
-	snapProfile, err := os.ReadFile(filepath.Join(backups, liveSnap, "profile_survival.1"))
+	snapProfile, err := os.ReadFile(filepath.Join(snapRoot, liveSnap, "profile_survival.1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(snapProfile) != "live profile" {
 		t.Fatalf("snapshot profile = %q, want old live content", snapProfile)
 	}
-	preservedSandbox, err := os.ReadFile(filepath.Join(backups, preservedSnap, "sandbox"))
+	preservedSandbox, err := os.ReadFile(filepath.Join(snapRoot, preservedSnap, "sandbox"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +703,7 @@ func TestEditValidation(t *testing.T) {
 		}
 	}
 
-	if snaps := snapshotDirs(t, backups, id); len(snaps) != 0 {
+	if snaps := snapshotDirs(t, filepath.Join(backups, "_internal"), ""); len(snaps) != 0 {
 		t.Fatalf("no snapshot should be created on validation error, got %v", snaps)
 	}
 	if got, _ := os.ReadFile(filepath.Join(data, "sandbox")); string(got) != "live sandbox" {
@@ -777,14 +855,22 @@ func TestEditRealSave(t *testing.T) {
 		t.Fatalf("EditSave on real file: %v", err)
 	}
 
-	snaps := snapshotDirs(t, backups2, id2)
-	if len(snaps) != 1 {
-		t.Fatalf("expected one snapshot folder, got %v", snaps)
+	snapRoot2 := filepath.Join(backups2, "_internal")
+	snaps := snapshotDirs(t, snapRoot2, "")
+	var liveSnap2 string
+	for _, s := range snaps {
+		if _, err := os.Stat(filepath.Join(snapRoot2, s, "profile_survival.1")); err == nil {
+			liveSnap2 = s
+			break
+		}
 	}
-	if got, err := os.ReadFile(filepath.Join(backups2, snaps[0], "sandbox40")); err != nil || string(got) != string(raw) {
+	if liveSnap2 == "" {
+		t.Fatalf("no live snapshot found in %v", snaps)
+	}
+	if got, err := os.ReadFile(filepath.Join(snapRoot2, liveSnap2, "sandbox40")); err != nil || string(got) != string(raw) {
 		t.Fatal("snapshot must contain the original live file bytes")
 	}
-	if got, err := os.ReadFile(filepath.Join(backups2, snaps[0], "profile_survival.1")); err != nil || string(got) != "profile" {
+	if got, err := os.ReadFile(filepath.Join(snapRoot2, liveSnap2, "profile_survival.1")); err != nil || string(got) != "profile" {
 		t.Fatal("snapshot must contain the original profile file")
 	}
 

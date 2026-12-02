@@ -21,8 +21,8 @@ const editNumberSrc = `{{define "edit-number"}}<div class="edit-row">
   {{if .Hint}}<span class="edit-hint">{{.Hint}}</span>{{end}}
   {{if .Ranged}}
   <div class="edit-slider">
-    <input type="number" class="modal-input" data-field="{{.Field}}" data-min="0" data-max="{{.Max}}" step="{{.Step}}" value="{{.Value}}" oninput="syncRange(this)">
-    <input type="range" class="modal-range" min="0" max="{{.Max}}" step="{{.Step}}" value="{{.Value}}" oninput="syncNumber(this)">
+    <input type="number" class="modal-input" data-field="{{.Field}}" data-min="{{if .Min}}{{.Min}}{{else}}0{{end}}" data-max="{{.Max}}" step="{{.Step}}" value="{{.Value}}" oninput="syncRange(this)">
+    <input type="range" class="modal-range" min="{{if .Min}}{{.Min}}{{else}}0{{end}}" max="{{.Max}}" step="{{.Step}}" value="{{.Value}}" oninput="syncNumber(this)">
   </div>
   {{else}}
   <div class="edit-slider">
@@ -42,6 +42,10 @@ func newPageTemplate(name, body string) *template.Template {
 		// (or zero) decimals and keep float64 so values stay numeric.
 		"num2": func(v float64) float64 { return math.Round(v*100) / 100 },
 		"num0": func(v float64) float64 { return math.Round(v) },
+		// limMin / limMax / limStep expose the per-field editor ranges.
+		"limMin":  func(field string) float64 { return editLimitFor(field).Min },
+		"limMax":  func(field string) float64 { return editLimitFor(field).Max },
+		"limStep": func(field string) float64 { return editLimitFor(field).Step },
 		// dict builds a map for parameterised sub-templates.
 		"dict": func(kv ...interface{}) map[string]interface{} {
 			m := make(map[string]interface{}, len(kv)/2)

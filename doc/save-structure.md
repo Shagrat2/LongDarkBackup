@@ -74,9 +74,17 @@ sandbox файл → LZF decompress → JSON (верхний уровень)
 | Поле | Тип | Описание |
 |------|-----|----------|
 | `m_CurrentHPProxy` | number | Текущее HP (0-100) |
-| `m_ConditionLevelForPreviousVoiceOver` | string | Уровень: `"Healthy"`, `"SlightlyInjured"`, `"Injured"`, `"NearDeath"` |
+| `m_ConditionLevelForPreviousVoiceOver` | string | Уровень: `"Healthy"`, `"SlightlyInjured"`, `"Injured"`, `"VeryInjured"`, `"Dying"`, `"NearDeath"` |
 | `m_NumSecondsSinceLastVoiceOver` | number | Секунды с последней озвучки |
 | `m_CanPlayNearDeathMusic` | bool | Флаг музыки |
+
+Максимум condition может быть ниже 100 из-за состояний:
+- обморожение (Frostbite) — −10% за каждое активное место (навсегда);
+- ожоги — −25%;
+- химическое отравление — −20% за стак;
+- кишечные паразиты — до −40% на Misery.
+
+Аффекты Misery (Diminished Form, Rheumatic Joints и др.) максимум condition **не** снижают. Редактор вычисляет потолок из этих состояний (`ConditionMax`).
 
 ### Голод
 
@@ -84,9 +92,12 @@ sandbox файл → LZF decompress → JSON (верхний уровень)
 
 | Поле | Тип | Описание |
 |------|-----|----------|
-| `m_NumHoursStarving` | number | Часы голодания (0 = сыт) |
-| `m_StarvingInLog` | bool | Голодает ли в журнале |
-| `m_HungerLevelForPreviousVoiceOver` | string | `"NotHungry"`, `"Hungry"`, `"Starving"` |
+| `m_CurrentReserveCaloriesProxy` | number | Запас калорий (0…2500; при активном Sour Stomach в Misery максимум 1500) |
+| `m_NumHoursStarving` | number | Часы голодания; в сытом сейве поля обычно **нет** |
+| `m_StarvingInLog` | bool | Голодает ли в журнале; в сытом сейве отсутствует |
+| `m_HungerLevelForPreviousVoiceOver` | string | `"NotHungry"`, `"SlightlyHungry"`, `"Hungry"`, `"VeryHungry"`, `"Starving"` |
+
+Сытый сейв хранит только `m_CurrentReserveCaloriesProxy` (и секунды). Редактор при кормлении выставляет калории и **удаляет** `m_NumHoursStarving`/`m_StarvingInLog`, иначе игра продолжает показывать «голод».
 
 ### Жажда
 
@@ -457,6 +468,17 @@ sandbox файл → LZF decompress → JSON (верхний уровень)
 | `m_PrefabName` | string | Имя предмета (`"GEAR_WaterSupplyPotable"`) |
 | `m_SerializedGear` | string→JSON | Состояние предмета (HP, позиция, кол-во и т.д.) |
 
+Еда/напитки внутри `m_SerializedGear.m_FoodItemSerialized`:
+
+| Поле | Тип | Описание |
+|------|-----|----------|
+| `m_CaloriesRemainingProxy` | number | Осталось калорий |
+| `m_CaloriesTotal` | number | Всего калорий |
+| `m_NumTimesHeatedUp` | number | Сколько раз нагревали (0 = не нагревали) |
+| `m_HoursPlayed` | number | Игровые часы последнего нагрева |
+
+«Горячий/остыл» считается по `m_NumTimesHeatedUp > 0` и разнице `m_TimeOfDay_Serialized.m_HoursPlayedNotPausedProxy − m_HoursPlayed` (порог ≈1 игровой час).
+
 ---
 
 ## global — Журнал
@@ -501,6 +523,8 @@ sandbox файл → LZF decompress → JSON (верхний уровень)
 |------|-----|----------|
 | `m_ActiveUntilHours` | number | Активна до N часов выживания |
 | `m_Afflictions` | array[string] | Постоянные дебаффы (`"WeakConstitution"`, `"WeakJoints"`, `"SourStomach"`) |
+
+`Sour Stomach` (стадии 2–4) снижает максимум калорий на 1000 — до **1500**; редактор считает это как `CalorieMax`.
 
 ---
 

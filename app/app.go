@@ -96,6 +96,7 @@ func appSrv() error {
 		RawHeaders: []string{
 			`<style>#app-wasm-loader{display:none!important}</style>`,
 			`<script>window.addEventListener('pageshow',function(e){if(e.persisted){var l=localStorage.getItem('lang');var el=document.querySelector('[data-lang]');if(l&&el&&el.dataset.lang!==l)location.reload()}})</script>`,
+			listRefreshScript,
 		},
 	}
 
@@ -107,9 +108,11 @@ func appSrv() error {
 		http.NotFound(w, r)
 	})
 	http.HandleFunc("/img/", ImgHandler)
+	http.HandleFunc("/api/backups/version", backupsVersionHandler)
 	http.Handle("/save/", langMiddleware(http.HandlerFunc(SaveDetailHandler)))
 	http.HandleFunc("/restore/", DoRestoreHandler)
 	http.HandleFunc("/edit/", DoEditHandler)
+	http.HandleFunc("/delete/", DoDeleteHandler)
 	http.Handle("/settings", langMiddleware(http.HandlerFunc(SettingsHandler)))
 	http.HandleFunc("/settings/", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/settings", http.StatusFound)

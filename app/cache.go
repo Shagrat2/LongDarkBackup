@@ -14,6 +14,7 @@ import (
 )
 
 type cacheItem struct {
+	CacheVersion  int    `json:"cache_version,omitempty"`
 	DisplayName   string `json:"display_name,omitempty"`
 	GameMode      string `json:"game_mode,omitempty"`
 	InternalName  string `json:"internal_name,omitempty"`
@@ -26,6 +27,19 @@ type cacheItem struct {
 	WorldExplored string `json:"world_explored,omitempty"`
 }
 
+// cacheVersion is bumped when metadata parsing changes so stale info.json
+// files are recomputed instead of showing old values.
+const cacheVersion = 2
+
+// formatSurvived renders hours survived as "<days> days HH:MM:SS". It counts
+// total days, not the day of the month (the old code showed day-of-month).
+func formatSurvived(hours float64) string {
+	total := time.Duration(hours * float64(time.Hour))
+	days := int(total / (24 * time.Hour))
+	rem := total - time.Duration(days)*24*time.Hour
+	return fmt.Sprintf("%d days %s", days, time.Unix(0, 0).UTC().Add(rem).Format("15:04:05"))
+}
+
 // type Timespan time.Duration
 
 // func (t Timespan) Format(format string) string {
@@ -34,16 +48,24 @@ type cacheItem struct {
 
 // loadData reads save metadata together with the screenshot.
 func loadData(id string) (cacheItem, []byte, error) {
-	return load(id, true)
+	return load(id, true, false)
 }
 
 // loadInfo reads save metadata without loading the screenshot.
 func loadInfo(id string) (cacheItem, error) {
-	data, _, err := load(id, false)
+	data, _, err := load(id, false, false)
 	return data, err
 }
 
-func load(id string, withImage bool) (data cacheItem, img []byte, err error) {
+// loadInfoForce is like loadInfo but recomputes an outdated cache. Used by the
+// save detail page so opening one save fixes its metadata without making the
+// list or image requests recompute thousands of saves.
+func loadInfoForce(id string) (cacheItem, error) {
+	data, _, err := load(id, false, true)
+	return data, err
+}
+
+func load(id string, withImage, force bool) (data cacheItem, img []byte, err error) {
 
 	// Find get filename
 	fFileName := ""
@@ -79,11 +101,17 @@ func load(id string, withImage bool) (data cacheItem, img []byte, err error) {
 			return
 		}
 
-		// Load image
-		if withImage {
-			img, err = os.ReadFile(fJpegFile)
+		// Only a forced load (the save detail page via loadInfoForce) recomputes
+		// an outdated cache. The list and image paths keep using it so they do
+		// not recompute thousands of saves.
+		if data.CacheVersion < cacheVersion && force {
+			cacheValid = false
+		} else {
+			if withImage {
+				img, err = os.ReadFile(fJpegFile)
+			}
+			return
 		}
-		return
 	}
 
 	fFileName = findSandboxFile(fDir)
@@ -167,13 +195,7 @@ func load(id string, withImage bool) (data cacheItem, img []byte, err error) {
 
 			// m_HoursSurvived
 			fHoursSurvived, _ := iOnfo["m_HoursSurvived"].(float64)
-			fTime := time.Unix(0, 0).UTC().Add(time.Duration(fHoursSurvived * float64(time.Hour)))
-
-			if fTime.Day() > 0 {
-				data.HoursSurvived = strconv.Itoa(fTime.Day()) + " days "
-			}
-
-			data.HoursSurvived += fTime.Format("15:04:05")
+			data.HoursSurvived = formatSurvived(fHoursSurvived)
 
 			// m_WorldExplored
 			fWorldExplored, _ := iOnfo["m_WorldExplored"].(float64)
@@ -216,13 +238,18 @@ func load(id string, withImage bool) (data cacheItem, img []byte, err error) {
 	}
 
 	// Save info.json
+	data.CacheVersion = cacheVersion
 	bInfo, sErr := json.Marshal(data)
 	if sErr == nil {
 		os.WriteFile(fInfoFile, bInfo, 0644)
 	}
 
-	// Save scrennshot
-	os.WriteFile(fJpegFile, img, 0644)
+	// Write the screenshot whenever it was decoded. It is decoded even for the
+	// list path; writing it only for withImage left new backups without a
+	// thumbnail (a valid info.json then made the image handler skip it).
+	if len(img) > 0 {
+		os.WriteFile(fJpegFile, img, 0644)
+	}
 
 	return
 }
@@ -258,7 +285,7 @@ func decodeDictEntry(encoded string) (map[string]interface{}, error) {
 		return nil, err
 	}
 	var m map[string]interface{}
-	err = json.Unmarshal([]byte(lenientReplacer.Replace(string(buf))), &m)
+	err = json.Unmarshal(buf, &m)
 	return m, err
 }
 
@@ -295,7 +322,9 @@ type GlobalData struct {
 
 	// Raw values used by the save editor.
 	Condition        float64
+	ConditionMax     float64 // Misery caps max condition below 100
 	CaloriesValue    float64
+	CalorieMax       float64 // 2500 normally, 1500 with Sour Stomach
 	ThirstValue      float64
 	FatigueValue     float64
 	FreezingValue    float64
@@ -306,8 +335,9 @@ type GlobalData struct {
 	Inventory *Inventory
 
 	// Time: in-game day number and hour of that day (0..24).
-	DayNumber int
-	HourOfDay float64
+	DayNumber   int
+	HourOfDay   float64
+	HoursPlayed float64 // m_HoursPlayedNotPausedProxy, for food heat age
 }
 
 // AfflictionInfo is one active affliction with its timer, when the save has one.
@@ -450,6 +480,66 @@ func fmtHours(h float64) string {
 	}
 }
 
+// asMap returns v as a map, decoding it when it is a JSON string.
+func asMap(v interface{}) map[string]interface{} {
+	if m, ok := v.(map[string]interface{}); ok {
+		return m
+	}
+	if s, ok := v.(string); ok {
+		return parseLenientMap(s)
+	}
+	return nil
+}
+
+// calorieMax returns the maximum calorie store: 2500 normally, 1500 while the
+// Misery "Sour Stomach" affliction is active (it reduces the store by 1000).
+func calorieMax(global map[string]interface{}) float64 {
+	if mgr := asMap(global["m_MiseryManagerSerialized"]); mgr != nil {
+		stage, _ := mgr["m_CurrentStage"].(float64)
+		if stages, ok := mgr["m_MiseryStages"].([]interface{}); ok {
+			for i := 0; i <= int(stage) && i < len(stages); i++ {
+				affs, _ := asMap(stages[i])["m_Afflictions"].([]interface{})
+				for _, a := range affs {
+					if s, _ := a.(string); s == "SourStomach" {
+						return 1500
+					}
+				}
+			}
+		}
+	}
+	return 2500
+}
+
+// miseryConditionMax returns the highest Condition the player can reach, per
+// the game's rules (The Long Dark wiki, "Condition"): 100% minus permanent
+// frostbite (-10% per active frostbitten location), active burns (-25%),
+// active electric burns (-25%), and intestinal parasites (-40% on Misery).
+// Misery afflictions such as Diminished Form do NOT lower the max Condition,
+// so an empty frostbite list and no burns/parasites means the cap is 100%.
+func miseryConditionMax(global map[string]interface{}) float64 {
+	max := 100.0
+	if fb := deserialize(global, "m_FrostbiteSerialized"); fb != nil {
+		if locs, ok := fb["m_LocationsWithActiveFrostbite"].([]interface{}); ok {
+			max -= 10 * float64(len(locs))
+		}
+	}
+	if deserialize(global, "m_BurnsSerialized") != nil {
+		max -= 25
+	}
+	if deserialize(global, "m_BurnsElectricSerialized") != nil {
+		max -= 25
+	}
+	if p := deserialize(global, "m_IntestinalParasitesSerialized"); p != nil {
+		if has, _ := p["m_HasParasites"].(bool); has {
+			max -= 40
+		}
+	}
+	if max < 1 {
+		max = 1
+	}
+	return max
+}
+
 // initFromGlobal fills raw editor values from the decoded global dict.
 func (gd *GlobalData) initFromGlobal(global map[string]interface{}) {
 	if m := deserialize(global, "m_Condition_Serialized"); m != nil {
@@ -457,6 +547,8 @@ func (gd *GlobalData) initFromGlobal(global map[string]interface{}) {
 			gd.Condition = v
 		}
 	}
+	gd.ConditionMax = miseryConditionMax(global)
+	gd.CalorieMax = calorieMax(global)
 	if m := deserialize(global, "m_Hunger_Serialized"); m != nil {
 		if v, ok := m["m_CurrentReserveCaloriesProxy"].(float64); ok {
 			gd.CaloriesValue = v
@@ -488,6 +580,9 @@ func (gd *GlobalData) initFromGlobal(global map[string]interface{}) {
 		}
 		if tp, ok := tod["m_TimeProxy"].(float64); ok {
 			gd.HourOfDay = math.Round(tp*24*100) / 100
+		}
+		if hp, ok := tod["m_HoursPlayedNotPausedProxy"].(float64); ok {
+			gd.HoursPlayed = hp
 		}
 	}
 	if invRaw, ok := global["m_Inventory_Serialized"].(string); ok {

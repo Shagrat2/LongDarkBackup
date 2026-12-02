@@ -96,6 +96,15 @@ func (t *Server) Start(s service.Service) error {
 	t.CStop = make(chan bool)
 	go func() {
 
+		// Force a backup right after startup so saves changed while the app
+		// was not running are captured before the periodic loop takes over.
+		// The saved scan state lets this first run compare instead of
+		// re-backing up every file.
+		LastTree = loadScanState()
+		seedMissingHashes()
+		DoScan()
+		DoGarbage()
+
 		fTimer := time.NewTicker(cPeriod)
 		for {
 			select {
