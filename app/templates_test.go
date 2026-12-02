@@ -30,3 +30,30 @@ func TestDetailTemplateRenders(t *testing.T) {
 		}
 	}
 }
+
+func TestWeatherLabelsTranslated(t *testing.T) {
+	SetLang(LangRU)
+	t.Cleanup(func() { SetLang(LangEN) })
+
+	var b strings.Builder
+	data := DetailData{
+		Info:           cacheItem{Region: "Test"},
+		ID:             "id",
+		Afflictions:    afflictionList(GlobalData{ActiveAffliction: map[string]bool{}}),
+		Global:         GlobalData{Weather: "Blizzard", ActiveAffliction: map[string]bool{}},
+		WeatherOptions: weatherStages,
+	}
+	if err := detailTmpl.Execute(&b, data); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if !strings.Contains(out, `value="Blizzard" selected`) {
+		t.Fatal("Blizzard should be selected")
+	}
+	if !strings.Contains(out, "Метель") {
+		t.Fatal("Russian weather label missing")
+	}
+	if strings.Contains(out, ">Blizzard<") {
+		t.Fatal("weather label should be translated, not the raw stage name")
+	}
+}

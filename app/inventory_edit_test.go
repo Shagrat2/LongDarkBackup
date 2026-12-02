@@ -708,3 +708,94 @@ func TestAddWaterUsesNanoliters(t *testing.T) {
 		t.Fatalf("added water volume = %v, want ~2.5e9 nanoliters", vol)
 	}
 }
+
+func TestRepairAndDryItems(t *testing.T) {
+	gear := map[string]interface{}{
+		"m_CurrentHPProxy":         40.0,
+		"m_NormalizedCondition":    0.5,
+		"m_ClothingItemSerialized": `{"m_PercentWet":57.0}`,
+	}
+	gb, _ := json.Marshal(gear)
+	invJSON, _ := json.Marshal(map[string]interface{}{
+		"m_SerializedItems": []interface{}{
+			map[string]interface{}{"m_PrefabName": "GEAR_CottonScarf", "m_SerializedGear": string(gb)},
+		},
+	})
+	inv, err := parseInventory(string(invJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inv.repairItem(0) {
+		t.Fatal("repairItem returned false")
+	}
+	if got := inv.gear[0]["m_CurrentHPProxy"].(float64); got != 80 {
+		t.Fatalf("HP = %v, want 80 (max = hp/condition)", got)
+	}
+	if got := inv.gear[0]["m_NormalizedCondition"].(float64); got != 1 {
+		t.Fatalf("condition = %v, want 1", got)
+	}
+	if !inv.dryItem(0) {
+		t.Fatal("dryItem returned false")
+	}
+	sub := deserialize(inv.gear[0], "m_ClothingItemSerialized")
+	if sub == nil || sub["m_PercentWet"].(float64) != 0 {
+		t.Fatalf("wetness = %v, want 0", sub)
+	}
+	// Unsupported items are skipped, not errors.
+	if inv.repairItem(99) {
+		t.Fatal("repairItem(99) should be false")
+	}
+	inv.gear = append(inv.gear, map[string]interface{}{"m_CurrentHPProxy": 5.0})
+	if inv.repairItem(1) {
+		t.Fatal("repair without a condition fraction should be false")
+	}
+}
+
+func TestRepairViaEdit(t *testing.T) {
+	edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{RepairItems: []int{0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := invOf(t, edited)
+	g := inv.gear[0]
+	if v, _ := g["m_NormalizedCondition"].(float64); v != 1 {
+		t.Fatalf("condition = %v, want 1", g["m_NormalizedCondition"])
+	}
+	if v, _ := g["m_CurrentHPProxy"].(float64); v != 100 {
+		t.Fatalf("HP = %v, want 100 (75/0.75)", g["m_CurrentHPProxy"])
+	}
+}
+
+func TestItemWetnessAndFrozen(t *testing.T) {
+	mk := func(prefab string, g map[string]interface{}) map[string]interface{} {
+		b, _ := json.Marshal(g)
+		return map[string]interface{}{"m_PrefabName": prefab, "m_SerializedGear": string(b)}
+	}
+	clothing := map[string]interface{}{
+		"m_CurrentHPProxy":         75.0,
+		"m_NormalizedCondition":    0.75,
+		"m_ClothingItemSerialized": `{"m_PercentWet":57.0}`,
+	}
+	food := map[string]interface{}{
+		"m_CurrentHPProxy":      75.0,
+		"m_NormalizedCondition": 0.75,
+		"m_FoodItemSerialized":  `{"m_PercentFrozen":6.0}`,
+	}
+	invJSON, _ := json.Marshal(map[string]interface{}{
+		"m_SerializedItems": []interface{}{
+			mk("GEAR_CottonScarf", clothing),
+			mk("GEAR_PtarmiganCarcass", food),
+		},
+	})
+	inv, err := parseInventory(string(invJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := inv.Items()
+	if items[0].Wetness != 57 {
+		t.Fatalf("wetness = %v, want 57", items[0].Wetness)
+	}
+	if items[1].Frozen != 6 {
+		t.Fatalf("frozen = %v, want 6", items[1].Frozen)
+	}
+}

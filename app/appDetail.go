@@ -21,6 +21,44 @@ type DetailData struct {
 	CondClass      string
 	CondWidth      string
 	ID             string
+	WeatherOptions []WeatherOption
+}
+
+// WeatherOption is a saved weather stage value with an i18n label key and the
+// transition set type the game uses for it.
+type WeatherOption struct {
+	Value string
+	Key   string
+	Type  float64
+}
+
+// weatherStages is the single source of truth for weather stages: the picker
+// labels and the transition type written on save.
+var weatherStages = []WeatherOption{
+	{"Clear", MsgWeatherClear, 4},
+	{"PartlyCloudy", MsgWeatherPartlyCloudy, 3},
+	{"Cloudy", MsgWeatherCloudy, 5},
+	{"LightFog", MsgWeatherLightFog, 6},
+	{"LightSnow", MsgWeatherLightSnow, 1},
+	{"HeavySnow", MsgWeatherHeavySnow, 2},
+	{"Blizzard", MsgWeatherBlizzard, 7},
+	{"ClearAurora", MsgWeatherClearAurora, 8},
+}
+
+// weatherType returns the transition set type for a stage, if known.
+func weatherType(stage string) (float64, bool) {
+	for _, w := range weatherStages {
+		if w.Value == stage {
+			return w.Type, true
+		}
+	}
+	return 0, false
+}
+
+// validWeatherStage reports whether stage is one the editor can set.
+func validWeatherStage(stage string) bool {
+	_, ok := weatherType(stage)
+	return ok
 }
 
 var detailTmpl = newPageTemplate("detail", `<!DOCTYPE html>
@@ -120,7 +158,7 @@ var detailTmpl = newPageTemplate("detail", `<!DOCTYPE html>
   </div>
 </div>
 
-<script type="application/json" id="edit-initial">{"condition":{{num2 .Global.Condition}},"calories":{{num0 .Global.CaloriesValue}},"thirst":{{num2 .Global.ThirstValue}},"fatigue":{{num2 .Global.FatigueValue}},"freezing":{{num2 .Global.FreezingValue}},"time":true,"day":{{.Global.DayNumber}},"hour":{{num2 .Global.HourOfDay}}{{range .Afflictions}},"aff_{{.Key}}":{{.Active}}{{end}}}</script>
+<script type="application/json" id="edit-initial">{"condition":{{num2 .Global.Condition}},"calories":{{num0 .Global.CaloriesValue}},"thirst":{{num2 .Global.ThirstValue}},"fatigue":{{num2 .Global.FatigueValue}},"freezing":{{num2 .Global.FreezingValue}},"well_fed":{{.Global.WellFed}},"warming":{{num2 .Global.FreezingBuffHours}},"coffee":{{num2 .Global.FatigueBuffHours}},"rest":{{num2 .Global.RestBuffHours}},"weather":"{{.Global.Weather}}","time":true,"day":{{.Global.DayNumber}},"hour":{{num2 .Global.HourOfDay}}{{range .Afflictions}},"aff_{{.Key}}":{{.Active}}{{end}}}</script>
 
 <div id="edit-modal" class="modal-overlay hidden">
   <div class="modal-box modal-box-wide">
@@ -129,6 +167,8 @@ var detailTmpl = newPageTemplate("detail", `<!DOCTYPE html>
 
     <div class="edit-tabs">
       <button type="button" class="edit-tab active" data-tab="params" onclick="showTab('params')">{{T "tab_params"}}</button>
+      <button type="button" class="edit-tab" data-tab="effects" onclick="showTab('effects')">{{T "tab_effects"}}</button>
+      <button type="button" class="edit-tab" data-tab="afflictions" onclick="showTab('afflictions')">{{T "tab_afflictions"}}</button>
       <button type="button" class="edit-tab" data-tab="time" onclick="showTab('time')">{{T "tab_time"}}</button>
       <button type="button" class="edit-tab" data-tab="inventory" onclick="showTab('inventory')">{{T "tab_inventory"}} <span class="tab-count">{{len .InventoryItems}}</span></button>
     </div>
@@ -142,8 +182,18 @@ var detailTmpl = newPageTemplate("detail", `<!DOCTYPE html>
         {{template "edit-number" dict "Field" "fatigue" "Ranged" true "Label" (T "fatigue_input") "Unit" "%" "Hint" (T "hint_fatigue") "Value" (num2 .Global.FatigueValue) "Min" (limMin "fatigue") "Max" (limMax "fatigue") "Step" (limStep "fatigue")}}
         {{template "edit-number" dict "Field" "freezing" "Ranged" true "Label" (T "freezing_input") "Unit" "%" "Hint" (T "hint_freezing") "Value" (num2 .Global.FreezingValue) "Min" (limMin "freezing") "Max" (limMax "freezing") "Step" (limStep "freezing")}}
       </div>
+    </div>
 
-      <div class="edit-section">{{T "afflictions_section"}}</div>
+    <div class="edit-pane hidden" id="pane-effects">
+      <div class="edit-grid">
+        {{template "edit-number" dict "Field" "warming" "Ranged" true "Label" (T "warming") "Unit" (T "unit_hour") "Hint" "" "Value" (num2 .Global.FreezingBuffHours) "Min" (limMin "warming") "Max" (limMax "warming") "Step" (limStep "warming")}}
+        {{template "edit-number" dict "Field" "coffee" "Ranged" true "Label" (T "coffee_buff") "Unit" (T "unit_hour") "Hint" "" "Value" (num2 .Global.FatigueBuffHours) "Min" (limMin "coffee") "Max" (limMax "coffee") "Step" (limStep "coffee")}}
+        {{template "edit-number" dict "Field" "rest" "Ranged" true "Label" (T "rest_buff") "Unit" (T "unit_hour") "Hint" "" "Value" (num2 .Global.RestBuffHours) "Min" (limMin "rest") "Max" (limMax "rest") "Step" (limStep "rest")}}
+      </div>
+      <label class="modal-check"><input type="checkbox" data-wellfed{{if .Global.WellFed}} checked{{end}}> {{T "well_fed"}}</label>
+    </div>
+
+    <div class="edit-pane hidden" id="pane-afflictions">
       <div class="edit-grid edit-afflictions">
         {{range .Afflictions}}
         <label class="modal-check">
@@ -159,6 +209,12 @@ var detailTmpl = newPageTemplate("detail", `<!DOCTYPE html>
       <div class="edit-grid">
         {{template "edit-number" dict "Field" "day" "Label" (T "day_input") "Unit" "" "Hint" (T "hint_day") "Value" .Global.DayNumber "Max" 0 "Step" 1 "Ranged" false}}
         {{template "edit-number" dict "Field" "hour" "Label" (T "hour_input") "Unit" (T "unit_hour") "Hint" (T "hint_hour") "Value" .Global.HourOfDay "Max" 24 "Step" 0.01 "Ranged" true}}
+      </div>
+      <div class="edit-row">
+        <label>{{T "weather"}}</label>
+        <select class="modal-input" id="weather-select">
+          {{range .WeatherOptions}}<option value="{{.Value}}"{{if eq .Value $.Global.Weather}} selected{{end}}>{{T .Key}}</option>{{end}}
+        </select>
       </div>
       <p class="modal-note">{{T "time_warn"}}</p>
     </div>
@@ -176,6 +232,8 @@ var detailTmpl = newPageTemplate("detail", `<!DOCTYPE html>
           {{if and (ge .Condition 0.0) (lt .Condition 101.0) (gt .Condition 0.0)}}<span class="inv-fresh" style="--v:{{num0 .Condition}}">{{num0 .Condition}}%</span>{{end}}
           {{if .Hot}}<span class="inv-hot" title="{{T "hot"}}">{{T "hot"}}</span>{{end}}
           {{if .Cooled}}<span class="inv-cooled" title="{{T "cooled"}}">{{T "cooled"}}</span>{{end}}
+          {{if .Wet}}<span class="inv-wet" title="{{T "wetness"}}">{{.Wet}}</span>{{end}}
+          {{if .Frozen}}<span class="inv-frozen" title="{{T "frozen"}}">{{.Frozen}}</span>{{end}}
           <span class="inv-cap">{{.Label}}</span>
         </label>
         {{end}}
@@ -183,7 +241,10 @@ var detailTmpl = newPageTemplate("detail", `<!DOCTYPE html>
       <div class="inv-tools">
         <button type="button" class="btn-cancel btn-small" onclick="invSelectAll(true)">{{T "select_all"}}</button>
         <button type="button" class="btn-cancel btn-small" onclick="invSelectAll(false)">{{T "select_none"}}</button>
+        <button type="button" class="btn-cancel btn-small" onclick="invRepair()">{{T "repair"}}</button>
+        <button type="button" class="btn-cancel btn-small" onclick="invDry()">{{T "dry"}}</button>
         <button type="button" class="btn-danger btn-small" onclick="invRemove()">&#128465; {{T "remove_selected"}} <span id="inv-selected">0</span></button>
+        <span class="inv-action-info" id="inv-action-info"></span>
       </div>
       {{else}}
       <p class="modal-note">{{T "inventory_empty"}}</p>
@@ -254,11 +315,12 @@ function syncNumber(range){
 }
 function showTab(name){
   var tabs=document.querySelectorAll('.edit-tab');
-  for(var i=0;i<tabs.length;i++){tabs[i].classList.toggle('active', tabs[i].getAttribute('data-tab')===name)}
-  var panes=['params','time','inventory'];
-  for(var j=0;j<panes.length;j++){
-    var el=document.getElementById('pane-'+panes[j]);
-    if(el){el.classList.toggle('hidden', panes[j]!==name)}
+  for(var i=0;i<tabs.length;i++){
+    var tab=tabs[i].getAttribute('data-tab');
+    var on=tab===name;
+    tabs[i].classList.toggle('active', on);
+    var el=document.getElementById('pane-'+tab);
+    if(el){el.classList.toggle('hidden', !on)}
   }
 }
 var invCatSel='';
@@ -279,27 +341,66 @@ function invFilter(){
     c.style.display=ok?'':'none';
   }
 }
+function invBoxVisible(box){
+  return !!(box && box.parentNode && box.parentNode.style.display!=='none');
+}
 function invSelectAll(on){
+  // "Select all" only toggles items that match the active search/category
+  // filter; "select none" clears everything.
   var boxes=document.querySelectorAll('#inv-active [data-inv-index]');
-  for(var i=0;i<boxes.length;i++){boxes[i].checked=on}
+  for(var i=0;i<boxes.length;i++){
+    if(on){if(invBoxVisible(boxes[i])){boxes[i].checked=true}}
+    else{boxes[i].checked=false}
+  }
   invUpdateSelected();
 }
 function invUpdateSelected(){
-  var n=document.querySelectorAll('#inv-active [data-inv-index]:checked').length;
+  var boxes=document.querySelectorAll('#inv-active [data-inv-index]:checked');
+  var n=0;
+  for(var i=0;i<boxes.length;i++){if(invBoxVisible(boxes[i])){n++}}
   var el=document.getElementById('inv-selected');
   if(el){el.textContent='('+n+')'}
 }
 function invRemove(){
-  var boxes=document.querySelectorAll('#inv-active [data-inv-index]:checked');
-  var n=boxes.length;
+  var boxes=document.querySelectorAll('#inv-active [data-inv-index]:checked:not(:disabled)');
+  var n=0;
+  for(var i=0;i<boxes.length;i++){if(invBoxVisible(boxes[i])){n++}}
   if(n===0){return}
   if(!confirm('{{T "remove_confirm"}} ('+n+')')){return}
   for(var i=0;i<boxes.length;i++){
+    if(!invBoxVisible(boxes[i])){continue}
     boxes[i].disabled=true;
     boxes[i].parentNode.classList.add('inv-removed');
   }
   invUpdateSelected();
 }
+
+// ── Repair durability / dry clothing for selected items ──
+var invRepairIdx=[], invDryIdx=[];
+function invMarkSelected(kind){
+  var isRepair=kind==='repair';
+  var arr=isRepair?invRepairIdx:invDryIdx;
+  var cls=isRepair?'inv-repaired':'inv-dried';
+  var boxes=document.querySelectorAll('#inv-active [data-inv-index]:checked:not(:disabled)');
+  for(var i=0;i<boxes.length;i++){
+    if(!invBoxVisible(boxes[i])){continue}
+    var idx=parseInt(boxes[i].getAttribute('data-inv-index'),10);
+    if(arr.indexOf(idx)<0){arr.push(idx)}
+    boxes[i].parentNode.classList.add(cls);
+  }
+  invUpdateActionInfo();
+}
+function invRepair(){invMarkSelected('repair')}
+function invDry(){invMarkSelected('dry')}
+function invUpdateActionInfo(){
+  var el=document.getElementById('inv-action-info');
+  if(!el){return}
+  var parts=[];
+  if(invRepairIdx.length){parts.push('{{T "repair"}}: '+invRepairIdx.length)}
+  if(invDryIdx.length){parts.push('{{T "dry"}}: '+invDryIdx.length)}
+  el.textContent=parts.join(' · ');
+}
+
 document.addEventListener('change',function(e){
   if(e.target && e.target.matches && e.target.matches('#inv-active [data-inv-index]')){invUpdateSelected()}
 });
@@ -438,6 +539,8 @@ function doEdit(){
     if(b.checked!==initial['aff_'+k]){aff[k]=b.checked;changed=true}
   }
   if(changed){body.afflictions=aff}
+  var wf=document.querySelector('[data-wellfed]');
+  if(wf && wf.checked!==initial.well_fed){body.well_fed=wf.checked}
 
   var removed=[];
   var invBoxes=document.querySelectorAll('#inv-active [data-inv-index]');
@@ -445,6 +548,8 @@ function doEdit(){
     if(invBoxes[m].checked && invBoxes[m].disabled){removed.push(parseInt(invBoxes[m].getAttribute('data-inv-index'),10))}
   }
   if(removed.length>0){body.remove_items=removed}
+  if(invRepairIdx.length>0){body.repair_items=invRepairIdx}
+  if(invDryIdx.length>0){body.dry_items=invDryIdx}
 
   if(invQueue.length>0){
     var items=[], amounts=[];
@@ -472,6 +577,8 @@ function doEdit(){
       if(!isNaN(hv)&&hv!==initial.hour){body.hour=hv}
     }
   }
+  var ws=document.getElementById('weather-select');
+  if(ws && ws.value!==initial.weather){body.weather=ws.value}
 
   if(Object.keys(body).length===0){alert('{{T "edit_empty"}}');return}
   fetch('/edit/{{.ID}}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
@@ -531,6 +638,7 @@ func SaveDetailHandler(w http.ResponseWriter, r *http.Request) {
 		CondClass:      condClass(info.Condition),
 		CondWidth:      condWidth(info.Condition),
 		ID:             id,
+		WeatherOptions: weatherStages,
 	}
 
 	renderHTML(w, detailTmpl, data)
@@ -548,8 +656,19 @@ type InventoryRow struct {
 	Condition float64 // m_CurrentHPProxy, 0 when the game stores none
 	Hot       bool    // heated food/drink still warm
 	Cooled    bool    // heated food/drink that has cooled down
+	Wet       string  // clothing wetness percent, e.g. "57%"
+	Frozen    string  // food frozen percent, e.g. "6%"
 	IconURL   template.URL
 	Category  string
+}
+
+// formatPercent renders a 0..100 percentage, or "" when zero so the badge does
+// not clutter every item.
+func formatPercent(v float64) string {
+	if v <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%.0f%%", v)
 }
 
 // foodHotHours is how long heated food/drink stays hot, in game hours.
@@ -591,6 +710,8 @@ func inventoryRows(gd GlobalData) []InventoryRow {
 			Condition: it.Condition,
 			Hot:       hot,
 			Cooled:    cooled,
+			Wet:       formatPercent(it.Wetness),
+			Frozen:    formatPercent(it.Frozen),
 			IconURL:   template.URL(iconDataURL(itemIcon(it.Prefab, cat, icon))),
 			Category:  cat,
 		})

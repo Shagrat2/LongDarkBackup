@@ -39,6 +39,10 @@ type InvItem struct {
 	// was heated and at which game hour, used to show hot/cold.
 	HeatedTimes int
 	HeatHours   float64
+
+	// Wetness of clothing and frozen state of food, in percent.
+	Wetness float64
+	Frozen  float64
 }
 
 // Inventory is the parsed m_Inventory_Serialized structure together with the
@@ -94,6 +98,20 @@ func (inv *Inventory) Items() []InvItem {
 			}
 			if v, ok := f["m_HoursPlayed"].(float64); ok {
 				it.HeatHours = v
+			}
+			if v, ok := f["m_PercentFrozen"].(float64); ok {
+				it.Frozen = v
+			}
+			if v, ok := f["m_PercentWet"].(float64); ok {
+				it.Wetness = v
+			}
+		}
+		if c := deserialize(inv.gear[i], "m_ClothingItemSerialized"); c != nil {
+			if v, ok := c["m_PercentWet"].(float64); ok {
+				it.Wetness = v
+			}
+			if v, ok := c["m_PercentFrozen"].(float64); ok {
+				it.Frozen = v
 			}
 		}
 		out = append(out, it)
@@ -281,6 +299,42 @@ func setSubObject(m map[string]interface{}, key string, sub map[string]interface
 		return
 	}
 	m[key] = string(b)
+}
+
+// repairItem raises an item's durability to its maximum when it stores a
+// condition fraction. Items without a usable condition are left untouched.
+func (inv *Inventory) repairItem(i int) bool {
+	if i < 0 || i >= len(inv.gear) {
+		return false
+	}
+	g := inv.gear[i]
+	cond, hasCond := g["m_NormalizedCondition"].(float64)
+	hp, hasHP := g["m_CurrentHPProxy"].(float64)
+	if !hasCond || !hasHP || cond <= 0 {
+		return false
+	}
+	g["m_CurrentHPProxy"] = hp / cond
+	g["m_NormalizedCondition"] = 1.0
+	return true
+}
+
+// dryItem clears a clothing item's wetness. Only items with a wetness field are
+// changed.
+func (inv *Inventory) dryItem(i int) bool {
+	if i < 0 || i >= len(inv.gear) {
+		return false
+	}
+	g := inv.gear[i]
+	sub := deserialize(g, "m_ClothingItemSerialized")
+	if sub == nil {
+		return false
+	}
+	if _, ok := sub["m_PercentWet"]; !ok {
+		return false
+	}
+	sub["m_PercentWet"] = 0.0
+	setSubObject(g, "m_ClothingItemSerialized", sub)
+	return true
 }
 
 // removeIndexes drops several entries at once.

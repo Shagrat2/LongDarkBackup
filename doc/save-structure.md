@@ -86,6 +86,14 @@ sandbox файл → LZF decompress → JSON (верхний уровень)
 
 Аффекты Misery (Diminished Form, Rheumatic Joints и др.) максимум condition **не** снижают. Редактор вычисляет потолок из этих состояний (`ConditionMax`).
 
+Бонус Well Fed хранится в `m_WellFedSerialized.m_ElapsedHoursNotStarving`: после 72 ч без голода даёт +5% condition и +5 кг переносимого веса.
+
+Таймеры эффектов в `m_PlayerManagerSerialized` (часы остатка):
+- `m_FreezingBuffHoursRemaining` / `m_FreezingBuffHoursDuration` / `m_FreezingRateScale` — согревание (1 ч, −50% скорость замерзания);
+- `m_FatigueBuffHoursRemaining` / `m_FatigueBuffHoursDuration` / `m_FatigueRateScale` — бодрость от кофе (1 ч);
+- `m_ConditionRestBuffHoursRemaining` / `m_ConditionRestBuffHoursDuration` (+ `m_ConditionPerHourBonus`, `m_ConditonPercentBonus`) — восстановление от отдыха (6 ч).
+Прочие эффекты: `m_IngestedCarryCapacityBuffs`, `m_BigCarrySystemSerialized`, `m_FoodMaxStatBuffEffects`.
+
 ### Голод
 
 Ключ: `m_Hunger_Serialized` (строка → JSON)
@@ -448,7 +456,14 @@ sandbox файл → LZF decompress → JSON (верхний уровень)
 
 Ключ: `m_Weather_Serialized` (строка → JSON)
 
-Содержит данные о температуре, осадках, видимости. Структура зависит от версии.
+| Поле | Тип | Описание |
+|------|-----|----------|
+| `m_WeatherStageProxy` | string | Текущая стадия: `Clear`, `PartlyCloudy`, `Cloudy`, `LightFog`, `LightSnow`, `HeavySnow`, `Blizzard`, `ClearAurora` |
+| `m_TempHighProxy` / `m_TempLowProxy` | number | Дневные температуры |
+| `m_UniStormElapsedHoursProxy` | number | Часы текущей стадии |
+| `m_UseMinAirTemperature` / `m_MinAirTemperature` | bool/number | Минимальная температура воздуха |
+
+`m_WeatherTransition_Serialized` хранит `m_CurrentWeatherSetName` и `m_CurrentWeatherSetType` (1 LightSnow, 2 HeavySnow, 3 PartlyCloudy, 4 Clear, 5 Cloudy, 6 LightFog, 7 Blizzard, 8 ClearAurora). Редактор меняет стадию и набор/тип вместе.
 
 ---
 
@@ -467,6 +482,11 @@ sandbox файл → LZF decompress → JSON (верхний уровень)
 |------|-----|----------|
 | `m_PrefabName` | string | Имя предмета (`"GEAR_WaterSupplyPotable"`) |
 | `m_SerializedGear` | string→JSON | Состояние предмета (HP, позиция, кол-во и т.д.) |
+
+Прочность и влажность в `m_SerializedGear`:
+- `m_CurrentHPProxy` — текущая прочность; `m_NormalizedCondition` — доля 0…1 (максимум = HP / normalized). «Починить» ставит `normalized=1` и HP=максимум.
+- `m_ClothingItemSerialized.m_PercentWet` — влажность одежды 0…100. «Высушить» ставит 0.
+- `m_FoodItemSerialized.m_PercentFrozen` — заморозка еды/туш 0…100 (показывается в инвентаре).
 
 Еда/напитки внутри `m_SerializedGear.m_FoodItemSerialized`:
 

@@ -284,24 +284,35 @@ type DetailData struct {
 
 ## Редактор сохранения
 
-Открывается с детальной страницы. Модальное окно (`#edit-modal`) с вкладками (`showTab`): «Параметры», «Время», «Инвентарь».
+Открывается с детальной страницы. Модальное окно (`#edit-modal`) с вкладками (`showTab`): «Параметры», «Эффекты», «Болезни», «Время», «Инвентарь».
 
 ### Вкладка «Параметры»
 
 - `condition` — максимум зависит от сейва (`ConditionMax`: ниже 100 при обморожении/ожогах/паразитах);
 - «Голод» (калории) — максимум 1500 при активном Sour Stomach, иначе 2500;
-- жажда, усталость, замерзание — 0–100;
-- аффекты — чекбоксы.
+- жажда, усталость, замерзание — 0–100.
+
+### Вкладка «Эффекты»
+
+- таймеры эффектов (часы остатка): «Согревание», «Бодрость (кофе)», «Восстановление (отдых)»;
+- галочка «Бонус сытости (Well Fed)».
+
+### Вкладка «Болезни»
+
+- чекбоксы аффектов.
 
 ### Вкладка «Время»
 
-- день (`day`) и час (`hour`, 0–24).
+- день (`day`) и час (`hour`, 0–24);
+- выбор текущей погоды (стадии переводятся RU/EN; в сейв пишется английское значение: Clear, PartlyCloudy, Cloudy, LightFog, LightSnow, HeavySnow, Blizzard, ClearAurora).
 
 ### Вкладка «Инвентарь»
 
 - активные предметы с иконками; галочки → «Удалить выбранные»;
+- кнопки «Починить» (прочность до максимума) и «Высушить» (влажность одежды → 0) для выделенных; неподдерживаемые предметы пропускаются;
 - каталог: выбор предмета, поле «Количество» (штуки/литры/кг) или «Копий» для предметов «по одному» (кофе, еда поштучно);
 - бейдж «горячий/остыл» (`.inv-hot`/`.inv-cooled`) у еды и напитков;
+- проценты намокания (`.inv-wet`, `m_PercentWet`) и заморозки (`.inv-frozen`, `m_PercentFrozen`);
 - починка объёма контейнеров (`data-vol-index`).
 
 ### Сохранение
@@ -345,7 +356,7 @@ type DetailData struct {
 | Card Grid | `.card-grid` |
 | Card | `.card`, `.card-img`, `.card-body`, `.card-time`, `.card-region`, `.card-survived`, `.card-condition`, `.card-condition-text` |
 | Editor | `.edit-tabs`, `.edit-tab`, `.edit-pane`, `.edit-row`, `.edit-grid`, `.edit-slider`, `.modal-input`, `.modal-range`, `.edit-hint`, `.edit-section` |
-| Inventory | `.inv-active`, `.inv-cell`, `.inv-cap`, `.inv-badge`, `.inv-vol`, `.inv-fresh`, `.inv-hot`, `.inv-cooled`, `.inv-grid`, `.inv-addbar`, `.inv-units`, `.inv-queue` |
+| Inventory | `.inv-active`, `.inv-cell`, `.inv-cap`, `.inv-badge`, `.inv-vol`, `.inv-fresh`, `.inv-hot`, `.inv-cooled`, `.inv-repaired`, `.inv-dried`, `.inv-wet`, `.inv-frozen`, `.inv-action-info`, `.inv-grid`, `.inv-addbar`, `.inv-units`, `.inv-queue` |
 | Delete | `.card-wrap`, `.card-del`, `.section-actions`, `.section-del`, `.del-form` |
 | Detail Page | `.detail-page`, `.back-link`, `.detail-content`, `.detail-img`, `.detail-info`, `.detail-title`, `.detail-mode`, `.detail-stats`, `.detail-stat`, `.detail-stat-label`, `.detail-stat-value`, `.detail-meta` |
 | Modal | `.modal-overlay`, `.modal-box`, `.modal-warning`, `.modal-buttons` |

@@ -893,6 +893,23 @@ a { color: inherit; }
 .inv-hot { background: #7a3b00; color: #ffd08a; }
 .inv-cooled { background: #2a303a; color: #9aa4b2; }
 
+.inv-wet,
+.inv-frozen {
+  position: absolute;
+  bottom: 1.75rem;
+  right: 0.25rem;
+  z-index: 1;
+  font-size: 0.6rem;
+  font-weight: 600;
+  border-radius: 6px;
+  padding: 0 0.22rem;
+  line-height: 1.1;
+  background: rgba(10, 14, 23, 0.8);
+}
+
+.inv-wet { color: #9ad1ff; }
+.inv-frozen { color: #bfe9ff; }
+
 .inv-cap {
   display: block;
   font-size: 0.66rem;
@@ -912,6 +929,14 @@ a { color: inherit; }
   flex-wrap: wrap;
   margin: 0.5rem 0;
 }
+
+.inv-action-info {
+  font-size: 0.7rem;
+  color: #8fa2b8;
+}
+
+.inv-cell.inv-repaired { border-color: #4a8c5c; }
+.inv-cell.inv-dried { border-color: #4fa4b8; }
 
 .inv-spacer { flex: 1; }
 

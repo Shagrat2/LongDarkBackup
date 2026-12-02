@@ -69,6 +69,22 @@ type SaveEdit struct {
 	// Used to repair containers whose stored volume is garbage.
 	SetVolume map[string]float64 `json:"set_volume,omitempty"`
 
+	// RepairItems raises durability to max; DryItems clears clothing wetness.
+	// Items that cannot do it are skipped.
+	RepairItems []int `json:"repair_items,omitempty"`
+	DryItems    []int `json:"dry_items,omitempty"`
+
+	// WellFed toggles the Well Fed bonus (m_WellFedSerialized).
+	WellFed *bool `json:"well_fed,omitempty"`
+
+	// Timed buffs in m_PlayerManagerSerialized (hours remaining).
+	Warming *float64 `json:"warming,omitempty"`
+	Coffee  *float64 `json:"coffee,omitempty"`
+	Rest    *float64 `json:"rest,omitempty"`
+
+	// Weather sets the current weather stage (Clear, Blizzard, ...).
+	Weather *string `json:"weather,omitempty"`
+
 	// Time editing: the in-game day number and the hour of that day.
 	Day  *int     `json:"day,omitempty"`
 	Hour *float64 `json:"hour,omitempty"`
@@ -79,14 +95,24 @@ func (e SaveEdit) Empty() bool {
 	if e.Condition != nil || e.Calories != nil || e.Thirst != nil || e.Fatigue != nil || e.Freezing != nil {
 		return false
 	}
-	if len(e.Afflictions) > 0 || len(e.RemoveItems) > 0 || len(e.AddItems) > 0 || len(e.SetVolume) > 0 {
+	if len(e.Afflictions) > 0 || len(e.RemoveItems) > 0 || len(e.AddItems) > 0 || len(e.SetVolume) > 0 || len(e.RepairItems) > 0 || len(e.DryItems) > 0 {
 		return false
 	}
-	if e.Day != nil || e.Hour != nil {
+	if e.Day != nil || e.Hour != nil || e.WellFed != nil || e.Warming != nil || e.Coffee != nil || e.Rest != nil || e.Weather != nil {
 		return false
 	}
 	return true
 }
+
+// Game-rule constants for buffs and the Well Fed bonus.
+const (
+	wellFedThresholdHours = 72.0  // hours without starving to grant Well Fed
+	wellFedEnableHours    = 100.0 // value written when enabling Well Fed
+	warmingBuffDuration   = 1.0   // hot drink/food warmth
+	coffeeBuffDuration    = 1.0   // coffee fatigue buff
+	restBuffDuration      = 6.0   // rest condition recovery
+	buffRateScale         = 0.5   // rate multiplier while a buff is active
+)
 
 // editLimit is the allowed range for one editable numeric field.
 type editLimit struct {
@@ -105,6 +131,9 @@ var editLimits = map[string]editLimit{
 	"thirst":    {0, 100, 0.01}, // percent
 	"fatigue":   {0, 100, 0.01}, // percent
 	"freezing":  {0, 100, 0.01}, // percent
+	"warming":   {0, warmingBuffDuration, 0.1},
+	"coffee":    {0, coffeeBuffDuration, 0.1},
+	"rest":      {0, restBuffDuration, 0.1},
 }
 
 func editLimitFor(field string) editLimit {
@@ -125,6 +154,9 @@ func (e SaveEdit) validate() error {
 		{"fatigue", e.Fatigue},
 		{"freezing", e.Freezing},
 		{"calories", e.Calories},
+		{"warming", e.Warming},
+		{"coffee", e.Coffee},
+		{"rest", e.Rest},
 	} {
 		if f.v == nil {
 			continue
@@ -133,6 +165,9 @@ func (e SaveEdit) validate() error {
 		if *f.v < lim.Min || *f.v > lim.Max {
 			return fmt.Errorf(T(MsgRangeErr), lim.Min, lim.Max)
 		}
+	}
+	if e.Weather != nil && !validWeatherStage(*e.Weather) {
+		return fmt.Errorf(T(MsgEditBadRequest))
 	}
 	for k := range e.Afflictions {
 		if !isKnownAffliction(k) {
@@ -597,8 +632,90 @@ func setAffliction(g map[string]interface{}, key string, on bool) {
 	}
 }
 
+// editSubObject edits a nested object stored as a map or a JSON string. A
+// missing entry is created; a present but unparseable entry is an error so an
+// edit is never silently applied to a wiped object.
+func editSubObject(g map[string]interface{}, key string, fn func(m map[string]interface{})) error {
+	if m, ok := g[key].(map[string]interface{}); ok {
+		fn(m)
+		return nil
+	}
+	var m map[string]interface{}
+	if s, ok := g[key].(string); ok {
+		m = parseLenientMap(s)
+		if m == nil {
+			return fmt.Errorf(T(MsgEditApplyFailed))
+		}
+	} else {
+		m = map[string]interface{}{}
+	}
+	fn(m)
+	b, err := json.Marshal(m)
+	if err != nil {
+		return fmt.Errorf(T(MsgEditApplyFailed))
+	}
+	g[key] = string(b)
+	return nil
+}
+
 // applyEdit edits the global dict in place according to e.
+
 func applyEdit(g map[string]interface{}, e SaveEdit) error {
+	if e.WellFed != nil {
+		if err := editSubObject(g, "m_WellFedSerialized", func(wf map[string]interface{}) {
+			if *e.WellFed {
+				wf["m_ElapsedHoursNotStarving"] = wellFedEnableHours
+			} else {
+				wf["m_ElapsedHoursNotStarving"] = 0.0
+			}
+		}); err != nil {
+			return err
+		}
+	}
+	if e.Warming != nil || e.Coffee != nil || e.Rest != nil {
+		if err := editSubObject(g, "m_PlayerManagerSerialized", func(pm map[string]interface{}) {
+			if e.Warming != nil {
+				pm["m_FreezingBuffHoursRemaining"] = *e.Warming
+				if *e.Warming > 0 {
+					pm["m_FreezingBuffHoursDuration"] = warmingBuffDuration
+					pm["m_FreezingRateScale"] = buffRateScale
+				}
+			}
+			if e.Coffee != nil {
+				pm["m_FatigueBuffHoursRemaining"] = *e.Coffee
+				if *e.Coffee > 0 {
+					pm["m_FatigueBuffHoursDuration"] = coffeeBuffDuration
+					pm["m_FatigueRateScale"] = buffRateScale
+				}
+			}
+			if e.Rest != nil {
+				pm["m_ConditionRestBuffHoursRemaining"] = *e.Rest
+				if *e.Rest > 0 {
+					pm["m_ConditionRestBuffHoursDuration"] = restBuffDuration
+				}
+			}
+		}); err != nil {
+			return err
+		}
+	}
+	if e.Weather != nil {
+		stage := *e.Weather
+		typ, ok := weatherType(stage)
+		if !ok {
+			return fmt.Errorf(T(MsgEditBadRequest))
+		}
+		if err := editSubObject(g, "m_Weather_Serialized", func(w map[string]interface{}) {
+			w["m_WeatherStageProxy"] = stage
+		}); err != nil {
+			return err
+		}
+		if err := editSubObject(g, "m_WeatherTransition_Serialized", func(t map[string]interface{}) {
+			t["m_CurrentWeatherSetName"] = stage
+			t["m_CurrentWeatherSetType"] = typ
+		}); err != nil {
+			return err
+		}
+	}
 	if e.Condition != nil {
 		if err := withDictEntry(g, "m_Condition_Serialized", func(m map[string]interface{}) {
 			m["m_CurrentHPProxy"] = *e.Condition
@@ -654,7 +771,7 @@ func applyEdit(g map[string]interface{}, e SaveEdit) error {
 		setAffliction(g, key, on)
 	}
 
-	if len(e.RemoveItems) > 0 || len(e.AddItems) > 0 || len(e.SetVolume) > 0 {
+	if len(e.RemoveItems) > 0 || len(e.AddItems) > 0 || len(e.SetVolume) > 0 || len(e.RepairItems) > 0 || len(e.DryItems) > 0 {
 		if err := applyInventoryEdit(g, e); err != nil {
 			return err
 		}
@@ -834,6 +951,24 @@ func applyInventoryEdit(g map[string]interface{}, e SaveEdit) error {
 			if !setContainerVolume(inv.gear[idx], v) {
 				return fmt.Errorf(T(MsgNotContainer), k)
 			}
+			inv.modified = true
+		}
+	}
+
+	// Repair/dry selected items while indexes still match the rendered list.
+	for _, i := range e.RepairItems {
+		if i < 0 || i >= len(inv.entries) {
+			return fmt.Errorf(T(MsgItemIndexErr), i)
+		}
+		if inv.repairItem(i) {
+			inv.modified = true
+		}
+	}
+	for _, i := range e.DryItems {
+		if i < 0 || i >= len(inv.entries) {
+			return fmt.Errorf(T(MsgItemIndexErr), i)
+		}
+		if inv.dryItem(i) {
 			inv.modified = true
 		}
 	}

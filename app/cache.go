@@ -338,6 +338,13 @@ type GlobalData struct {
 	DayNumber   int
 	HourOfDay   float64
 	HoursPlayed float64 // m_HoursPlayedNotPausedProxy, for food heat age
+	WellFed     bool    // m_ElapsedHoursNotStarving >= 72
+
+	// Timed buffs (hours remaining) from m_PlayerManagerSerialized.
+	FreezingBuffHours float64
+	FatigueBuffHours  float64
+	RestBuffHours     float64
+	Weather           string // current weather stage (Clear, Blizzard, ...)
 }
 
 // AfflictionInfo is one active affliction with its timer, when the save has one.
@@ -568,6 +575,27 @@ func (gd *GlobalData) initFromGlobal(global map[string]interface{}) {
 	if m := deserialize(global, "m_Freezing_Serialized"); m != nil {
 		if v, ok := m["m_CurrentFreezingProxy"].(float64); ok {
 			gd.FreezingValue = v
+		}
+	}
+	if wf := deserialize(global, "m_WellFedSerialized"); wf != nil {
+		if v, ok := wf["m_ElapsedHoursNotStarving"].(float64); ok {
+			gd.WellFed = v >= wellFedThresholdHours
+		}
+	}
+	if pm := deserialize(global, "m_PlayerManagerSerialized"); pm != nil {
+		if v, ok := pm["m_FreezingBuffHoursRemaining"].(float64); ok {
+			gd.FreezingBuffHours = v
+		}
+		if v, ok := pm["m_FatigueBuffHoursRemaining"].(float64); ok {
+			gd.FatigueBuffHours = v
+		}
+		if v, ok := pm["m_ConditionRestBuffHoursRemaining"].(float64); ok {
+			gd.RestBuffHours = v
+		}
+	}
+	if w := deserialize(global, "m_Weather_Serialized"); w != nil {
+		if s, ok := w["m_WeatherStageProxy"].(string); ok {
+			gd.Weather = s
 		}
 	}
 	gd.ActiveAffliction = map[string]bool{}

@@ -1047,3 +1047,86 @@ func TestEditSaveBytesRejectsMissingInfo(t *testing.T) {
 		t.Fatal("expected an error when the save has no info block")
 	}
 }
+
+func TestEditWellFed(t *testing.T) {
+	on := true
+	edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{WellFed: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, global := parseEdited(t, edited)
+	wf := subEntry(t, global, "m_WellFedSerialized")
+	if v, _ := wf["m_ElapsedHoursNotStarving"].(float64); v < 72 {
+		t.Fatalf("well fed hours = %v, want >= 72", wf["m_ElapsedHoursNotStarving"])
+	}
+
+	off := false
+	edited2, err := editSaveBytes(invSaveFixture(t), SaveEdit{WellFed: &off})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, global2 := parseEdited(t, edited2)
+	wf2 := subEntry(t, global2, "m_WellFedSerialized")
+	if v, _ := wf2["m_ElapsedHoursNotStarving"].(float64); v != 0 {
+		t.Fatalf("well fed hours = %v, want 0", wf2["m_ElapsedHoursNotStarving"])
+	}
+}
+
+func TestEditBuffs(t *testing.T) {
+	w, c, r := 0.5, 0.3, 2.0
+	edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{Warming: &w, Coffee: &c, Rest: &r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, global := parseEdited(t, edited)
+	pm := subEntry(t, global, "m_PlayerManagerSerialized")
+	for field, want := range map[string]float64{
+		"m_FreezingBuffHoursRemaining":      0.5,
+		"m_FatigueBuffHoursRemaining":       0.3,
+		"m_ConditionRestBuffHoursRemaining": 2,
+		"m_FreezingRateScale":               0.5,
+		"m_FatigueRateScale":                0.5,
+	} {
+		if v, _ := pm[field].(float64); v != want {
+			t.Fatalf("%s = %v, want %v", field, pm[field], want)
+		}
+	}
+}
+
+func TestEditWeather(t *testing.T) {
+	stage := "Blizzard"
+	edited, err := editSaveBytes(invSaveFixture(t), SaveEdit{Weather: &stage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, global := parseEdited(t, edited)
+	w := subEntry(t, global, "m_Weather_Serialized")
+	if v, _ := w["m_WeatherStageProxy"].(string); v != "Blizzard" {
+		t.Fatalf("weather stage = %q, want Blizzard", w["m_WeatherStageProxy"])
+	}
+	tr := subEntry(t, global, "m_WeatherTransition_Serialized")
+	if v, _ := tr["m_CurrentWeatherSetName"].(string); v != "Blizzard" {
+		t.Fatalf("weather set = %q, want Blizzard", tr["m_CurrentWeatherSetName"])
+	}
+	if v, _ := tr["m_CurrentWeatherSetType"].(float64); v != 7 {
+		t.Fatalf("weather type = %v, want 7", tr["m_CurrentWeatherSetType"])
+	}
+}
+
+func TestEditSubObjectSafety(t *testing.T) {
+	g := map[string]interface{}{}
+	if err := editSubObject(g, "m_Test", func(m map[string]interface{}) { m["x"] = 1.0 }); err != nil {
+		t.Fatalf("create on missing: %v", err)
+	}
+	if g["m_Test"] == nil {
+		t.Fatal("missing sub-object was not created")
+	}
+
+	bad := map[string]interface{}{"m_Test": "not json"}
+	if err := editSubObject(bad, "m_Test", func(m map[string]interface{}) { m["x"] = 1.0 }); err == nil {
+		t.Fatal("expected an error for an unparseable sub-object")
+	}
+	if bad["m_Test"] != "not json" {
+		t.Fatal("unparseable sub-object must not be overwritten")
+	}
+}
